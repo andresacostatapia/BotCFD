@@ -146,6 +146,8 @@ STRATEGY_NAMES = {
     "compresion": "Compresión y ruptura",
     "auto": "Automática (la mejor validada)",
 }
+EXIT_NAMES = {"": "La general", "ninguna": "Solo SL/TP", "breakeven": "Break-even", "trailing": "Trailing",
+              "dejar_correr": "Dejar correr"}
 STRATEGY_SHORT = {"cruce_medias": "Cruce", "reversion_media": "Reversión", "ruptura": "Ruptura",
                   "retroceso": "Retroceso", "compresion": "Compresión", "auto": "Auto"}
 ASSET_NAMES = {"auto": "Automático", "forex": "Forex", "indice": "Índice", "materia": "Materia prima",
@@ -163,6 +165,7 @@ PARAM_LABELS = {
     "adx": "Nivel ADX (filtro de régimen)", "sl_mult": "Stop loss (× ATR)",
     "tp_mult": "Take profit (× ATR)", "be_mult": "Break-even al avanzar (× ATR)",
     "trail_mult": "Trailing a (× ATR)",
+    "run_trigger": "Dejar correr: al % del TP", "run_extend": "Dejar correr: ampliar TP (× ATR)",
 }
 
 HOURS_PRESETS = ("24 h", "9-21", "10-19", "8-17", "15-23")
@@ -208,9 +211,14 @@ BASIC_GROUPS: list[tuple[str, list[Field]]] = [
               "Solo abre operaciones en ese horario del servidor del bróker (Pepperstone ≈ GMT+2/+3). "
               "'24 h' = siempre. '10-19' ≈ Londres + Nueva York", HOURS_PRESETS),
         Field("exit_management", "Gestión de la salida", "choice",
-              "ninguna: solo SL/TP. breakeven: lleva el SL a la entrada al avanzar. trailing: el SL sigue al precio",
-              VALID_EXIT_MODES),
+              "ninguna: solo SL/TP. breakeven: lleva el SL a la entrada al avanzar. trailing: el SL sigue al "
+              "precio. dejar_correr: cerca del TP y con la tendencia a favor amplía el TP y pasa a trailing. "
+              "Cada símbolo puede tener la suya (Editar…)", VALID_EXIT_MODES),
         Field("max_bars_in_trade", "Cerrar tras N velas", "int", "Cierre por tiempo. 0 = desactivado"),
+        Field("exit_if_losing_bars", "Cerrar si tras N velas pierde", "int",
+              "Salida si no avanza: cierra si después de N velas la operación sigue en pérdidas. 0 = desactivado"),
+        Field("exit_on_opposite", "Cerrar con la señal contraria", "bool",
+              "Cierra si la estrategia da la señal opuesta (y puede abrir la contraria)"),
         Field("min_trades_per_week", "Op. por semana deseadas", "float",
               "La evolución prefiere combinaciones que operen al menos estas veces por semana "
               "(penaliza las que operan menos). Más alto = más operaciones, pero cada una con menos "
@@ -246,6 +254,10 @@ BASIC_GROUPS: list[tuple[str, list[Field]]] = [
               ("alto", "medio")),
         Field("news_minutes_before", "Minutos antes", "int", "Sin abrir operaciones desde N minutos antes"),
         Field("news_minutes_after", "Minutos después", "int", "…hasta N minutos después de la noticia"),
+        Field("news_protect", "Proteger posiciones antes de la noticia", "bool",
+              "Al empezar la pausa previa a una noticia: si va ganando, SL a la entrada (break-even)"),
+        Field("news_protect_losing", "…y si va perdiendo", "choice",
+              "mantener: se deja con su SL. cerrar: se cierra antes de la noticia", ("mantener", "cerrar")),
         Field("news_close_positions", "Cerrar posiciones antes de la noticia", "bool",
               "Cierra las posiciones del bot al entrar en la ventana previa a la noticia"),
         Field("correlation_filter", "Control de correlación", "bool",
@@ -309,6 +321,9 @@ ADVANCED_GROUPS: list[tuple[str, list[Field]]] = [
         Field("tp_atr_mult", "Take profit fijo (× ATR)", "float", "Solo si no se evolucionan SL/TP"),
         Field("be_atr_mult", "Break-even fijo (× ATR)", "float", "Solo si no se evoluciona"),
         Field("trail_atr_mult", "Trailing fijo (× ATR)", "float", "Solo si no se evoluciona"),
+        Field("run_trigger", "Dejar correr: % del TP", "float",
+              "Fracción del TP alcanzada para ampliarlo (0.8 = 80 %). Solo si no se evoluciona"),
+        Field("run_extend_atr", "Dejar correr: ampliar TP (× ATR)", "float", "Solo si no se evoluciona"),
         Field("atr_period", "Periodo ATR", "int", "Velas del ATR"),
         Field("heartbeat_seconds", "Mensaje de espera cada (s)", "int", "0 = sin mensajes de espera"),
         Field("deviation", "Deslizamiento máx. (puntos)", "int", "Desviación permitida al enviar órdenes"),
@@ -390,6 +405,12 @@ def pythonw_executable() -> str:
     return str(candidate) if candidate.exists() else str(exe)
 
 
+def lab_key(r: dict[str, Any]) -> str:
+    """Identificador de una fila del laboratorio (incluye el modo de salida si se comparó)."""
+    key = f"{r['symbol']}|{r['timeframe']}|{r['strategy']}"
+    return key + f"|{r.get('exit')}" if r.get("exit_compared") else key
+
+
 def describe_params(params: dict[str, Any] | None) -> str:
     """Resumen legible de los parámetros evolucionados (según la estrategia)."""
     if not params:
@@ -420,6 +441,9 @@ def describe_params(params: dict[str, Any] | None) -> str:
                  f"TP {fmt(params.get('tp_mult'), '{:.2f}')}× ATR")
     if "be_mult" in params:
         text += f" · BE {fmt(params.get('be_mult'), '{:.2f}')}×"
+    if "run_trigger" in params:
+        text += (f" · dejar correr al {fmt(params.get('run_trigger'), '{:.0%}')} del TP "
+                 f"(+{fmt(params.get('run_extend'), '{:.2f}')}× ATR)")
     if "trail_mult" in params:
         text += f" · trailing {fmt(params.get('trail_mult'), '{:.2f}')}×"
     return text
@@ -1319,10 +1343,12 @@ class ProfileDialog(tk.Toplevel):
             "long_only": tk.BooleanVar(value=bool(cfg.get("long_only", False))),
             "commission_override": tk.StringVar(value="" if cfg.get("commission_override") is None
                                                 else f"{cfg['commission_override']:g}"),
+            "exit_override": tk.StringVar(value=EXIT_NAMES.get(str(cfg.get("exit_override") or ""), "La general")),
         }
         grid = ttk.Frame(self)
         grid.pack(fill="x")
         rows = [("Símbolo", "symbol"), ("Timeframe", "timeframe"), ("Estrategia", "strategy"),
+                ("Gestión de la salida", "exit_override"),
                 ("Spread máximo (precio)", "max_spread"), ("Magic number", "magic")]
         for r, (label, key) in enumerate(rows):
             ttk.Label(grid, text=label).grid(row=r, column=0, sticky="w", pady=4)
@@ -1332,6 +1358,11 @@ class ProfileDialog(tk.Toplevel):
             elif key == "strategy":
                 w = ttk.Combobox(grid, textvariable=self.vars[key], values=list(PROFILE_STRATEGIES),
                                  state="readonly", width=18)
+            elif key == "exit_override":
+                w = ttk.Combobox(grid, textvariable=self.vars[key], values=list(EXIT_NAMES.values()),
+                                 state="readonly", width=18)
+                Tooltip(w, "La general = la de Configuración general. El Laboratorio puede comparar los modos "
+                           "y crear el símbolo con el que mejor valide")
             else:
                 w = ttk.Entry(grid, textvariable=self.vars[key], width=20)
             w.grid(row=r, column=1, sticky="ew", padx=(10, 0), pady=4)
@@ -1448,6 +1479,7 @@ class ProfileDialog(tk.Toplevel):
                 "long_only": bool(self.vars["long_only"].get()),
                 "commission_override": (float(str(self.vars["commission_override"].get()).replace(",", "."))
                                         if str(self.vars["commission_override"].get()).strip() else None),
+                "exit_override": {v: k for k, v in EXIT_NAMES.items()}.get(self.vars["exit_override"].get(), ""),
             }
         except ValueError:
             self.status.configure(text="Spread, magic, minutos y comisión deben ser números.", fg=C_RED)
@@ -1884,6 +1916,11 @@ class ControlCenter(tk.Tk):
             ttk.Checkbutton(left, text=STRATEGY_NAMES[s], variable=var).pack(anchor="w")
         brow = ttk.Frame(left)
         brow.pack(fill="x", pady=(10, 0))
+        self.lab_compare_exits = tk.BooleanVar(value=False)
+        cmp_cb = ttk.Checkbutton(left, text="Comparar gestión de la salida", variable=self.lab_compare_exits)
+        cmp_cb.pack(anchor="w", pady=(8, 0), before=brow)
+        Tooltip(cmp_cb, "Evalúa cada combinación con: solo SL/TP, trailing y dejar correr (x3 de tiempo). "
+                        "Al activar, el símbolo se crea con la salida de esa fila")
         ttk.Label(brow, text="Velas de historial:").pack(side="left")
         self.lab_bars = tk.StringVar(value=str(load_global_config(BASE_DIR).get("history_bars", 8000)))
         ttk.Entry(brow, textvariable=self.lab_bars, width=8).pack(side="left", padx=6)
@@ -1903,7 +1940,8 @@ class ControlCenter(tk.Tk):
             ("strategy", "Estrategia", 100, "w"), ("pf_oos", "PF valid.", 70, "e"),
             ("trades_oos", "Op. valid.", 70, "e"), ("windows", "Ventanas +", 75, "center"),
             ("pf_is", "PF entreno", 75, "e"), ("win", "% acierto", 70, "e"),
-            ("freq", "Op./sem.", 65, "e"), ("reason", "Motivo", 230, "w")], height=18)
+            ("freq", "Op./sem.", 65, "e"), ("exit", "Salida", 95, "w"), ("reason", "Motivo", 230, "w")],
+            height=18)
         self.lab_tree.configure(selectmode="extended")
         self.lab_tree.frame.pack(fill="both", expand=True)
         rrow = ttk.Frame(right)
@@ -2397,6 +2435,18 @@ class ControlCenter(tk.Tk):
         if health:
             lines.append(f"Con las velas nuevas (desde {str(health.get('since', ''))[:16]}): PF "
                          f"{fmt(health.get('pf'))} en {health.get('trades', 0)} operaciones simuladas")
+        for p in positions:
+            sim = p.get("similar") or {}
+            if not sim:
+                continue
+            head = (f"Operaciones parecidas en el backtest ({p.get('side')} #{p.get('ticket')}, vela "
+                    f"{sim.get('bars_open')}, {fmt(sim.get('r_now'), '{:+.2f}')}R): ")
+            if sim.get("enough"):
+                lines.append(head + f"{sim.get('cases')} casos · {fmt(sim.get('win_share'), '{:.0%}')} acabaron "
+                                    f"ganando · resultado medio si se mantiene {fmt(sim.get('mean_final_r'), '{:+.2f}')}R "
+                                    f"(cerrar ahora {fmt(sim.get('r_now'), '{:+.2f}')}R). Solo informativo")
+            else:
+                lines.append(head + f"solo {sim.get('cases', 0)} casos: sin base para sacar conclusiones")
         adaptive = (st.get("adaptive_risk") or {}) if live else {}
         if adaptive.get("enabled") and (adaptive.get("multiplier") or 1) < 1:
             lines.append(f"Riesgo adaptativo: {adaptive.get('streak')} pérdidas seguidas -> riesgo "
@@ -2585,7 +2635,8 @@ class ControlCenter(tk.Tk):
             data = {"symbol": it["symbol"], "timeframe": it["timeframe"], "strategy": it["strategy"],
                     "max_spread": round_sig(spread * 2.5) if spread else DEFAULT_CONFIG["max_spread"],
                     "magic": magic, "enabled": True, "simulation": bool(it.get("simulation", True)),
-                    "asset_class": it.get("asset_class") or "auto", "long_only": bool(it.get("long_only"))}
+                    "asset_class": it.get("asset_class") or "auto", "long_only": bool(it.get("long_only")),
+                    "exit_override": str(it.get("exit_override") or "")}
             try:
                 save_profile(data, config_path_for(name))
             except (ValueError, OSError) as exc:
@@ -2597,6 +2648,8 @@ class ControlCenter(tk.Tk):
                     else "sin cotización: revise el spread máximo con Editar")
             out.append(f"+ {it['symbol']}{' (acción)' if it.get('asset_class') == 'accion' else ''} "
                        f"{it['timeframe']} · {STRATEGY_SHORT[it['strategy']]} · "
+                       + (f"salida {EXIT_NAMES.get(data['exit_override'], data['exit_override'])} · "
+                          if data["exit_override"] else "") +
                        f"{'simulación' if data['simulation'] else 'REAL'} · {note}")
             magic += 1
         self._refresh_table()
@@ -3048,13 +3101,15 @@ class ControlCenter(tk.Tk):
             bars = int(self.lab_bars.get())
         except ValueError:
             bars = 0
-        total = len(symbols) * len(tfs) * len(strats)
+        total = len(symbols) * len(tfs) * len(strats) * (3 if self.lab_compare_exits.get() else 1)
         if total > 60 and not messagebox.askyesno(
                 "Laboratorio", f"Son {total} combinaciones; puede tardar varios minutos. ¿Continuar?",
                 parent=self):
             return
         cmd = [python_for_children(), "-u", str(BASE_DIR / "lab.py"), "--symbols", ",".join(symbols),
                "--timeframes", ",".join(tfs), "--strategies", ",".join(strats)]
+        if self.lab_compare_exits.get():
+            cmd += ["--exits", "ninguna,trailing,dejar_correr"]
         if bars > 0:
             cmd += ["--bars", str(bars)]
         self.lab_results = []
@@ -3143,7 +3198,7 @@ class ControlCenter(tk.Tk):
         selected = set(tree.selection())
         tree.delete(*tree.get_children())
         for r in self.lab_results:
-            iid = f"{r['symbol']}|{r['timeframe']}|{r['strategy']}"
+            iid = lab_key(r)
             if tree.exists(iid):
                 continue
             ok = r.get("accepted")
@@ -3153,6 +3208,7 @@ class ControlCenter(tk.Tk):
                 r["timeframe"], STRATEGY_SHORT.get(r["strategy"], r["strategy"]),
                 fmt(r.get("pf_oos")), fmt(r.get("trades_oos"), "{}"), r.get("windows") or "—",
                 fmt(r.get("pf_is")), fmt(r.get("win_rate_oos"), "{:.0%}"), fmt(r.get("trades_per_week"), "{:.1f}"),
+                EXIT_NAMES.get(str(r.get("exit") or ""), r.get("exit") or "—") if r.get("exit_compared") else "general",
                 "" if ok else str(r.get("reason", ""))[:120]))
         keep = [i for i in selected if tree.exists(i)]
         if keep:
@@ -3173,7 +3229,7 @@ class ControlCenter(tk.Tk):
 
     def lab_activate(self) -> None:
         selected = set(self.lab_tree.selection())
-        chosen = [r for r in self.lab_results if f"{r['symbol']}|{r['timeframe']}|{r['strategy']}" in selected]
+        chosen = [r for r in self.lab_results if lab_key(r) in selected]
         if not chosen:
             messagebox.showinfo("Laboratorio", "Seleccione una o varias filas (mejor las válidas).",
                                 parent=self)
@@ -3186,7 +3242,9 @@ class ControlCenter(tk.Tk):
         lines = self.create_profiles([{"symbol": r["symbol"], "timeframe": r["timeframe"],
                                        "strategy": r["strategy"], "spread": r.get("spread"),
                                        "simulation": True, "asset_class": r.get("asset_class"),
-                                       "long_only": r.get("long_only")} for r in chosen])
+                                       "long_only": r.get("long_only"),
+                                       "exit_override": r.get("exit") if r.get("exit_compared") else ""}
+                                      for r in chosen])
         self.notebook.select(self.tab_operation)
         self._report_created(lines)
 

@@ -238,7 +238,9 @@ Opciones comunes (configuración general):
 |---|---|
 | `regime_filter` (sí) | **Filtro de régimen ADX**: nivel `adx` Float(15,40) evolucionado. Tendencia, ruptura, retroceso y compresión solo con ADX > nivel; reversión solo con ADX < nivel |
 | `evolve_sl_tp` (sí) | Evoluciona `sl_mult` Float(1,3) y `tp_mult` Float(1,4) (× ATR) y, según la salida, `be_mult` Float(0.5,2.5) o `trail_mult` Float(1,3.5) |
-| `exit_management` | `ninguna` (solo SL/TP), `breakeven` (SL a la entrada al avanzar `be_mult` × ATR) o `trailing` (SL a `trail_mult` × ATR del mejor precio). El bot lo aplica en vivo sobre las posiciones abiertas |
+| `exit_management` | `ninguna` (solo SL/TP), `breakeven` (SL a la entrada al avanzar `be_mult` × ATR), `trailing` (SL a `trail_mult` × ATR del mejor precio) o `dejar_correr` (al alcanzar `run_trigger` del TP con la tendencia a favor —ADX ≥ 20 y vela a favor— amplía el TP `run_extend` × ATR, hasta 5 veces, y el SL pasa a la entrada y luego a trailing). El bot lo aplica en vivo; cada símbolo puede tener la suya (*Editar… → Gestión de la salida*) |
+| `exit_on_opposite` | Cerrar cuando la estrategia da la señal contraria (y poder abrir la contraria), en el backtest y en vivo |
+| `exit_if_losing_bars` | "Salida si no avanza": cerrar si tras N velas la operación sigue en pérdidas (0 = desactivado) |
 | `max_bars_in_trade` | Cierre por tiempo tras N velas (0 = desactivado) |
 | `trading_hours` | Solo abre operaciones en ese horario **del servidor** (`""` = 24 h; `"10-19"` ≈ Londres + Nueva York en Pepperstone). Se aplica igual en el backtest |
 
@@ -371,6 +373,32 @@ reaccionar sin esperar al siguiente ciclo):
 En **simulación** (`simulation` = true, por defecto en los perfiles nuevos) calcula
 todo y muestra la orden que *habría* enviado, sin enviarla.
 
+### Gestión dinámica de las posiciones abiertas
+
+Todas las reglas que mueven el SL/TP o cierran antes de tiempo están **también en el
+backtest**, así que la evolución y la validación las juzgan; el PF de validación
+describe lo que el bot hace en vivo. El **SL solo se acerca, nunca se aleja**. Cada
+cambio queda en el log con su motivo ("Gestión de la salida #123: SL … -> … · TP … ->
+… (dejar correr: 80 % del TP alcanzado con tendencia a favor…)") y el gráfico de
+velas muestra el motivo de cada salida del backtest (TP, SL, SL movido, señal
+contraria, sin avance…).
+
+* **Comparar en el Laboratorio:** marque *Comparar gestión de la salida* y cada
+  combinación se evalúa con *solo SL/TP*, *trailing* y *dejar correr* (columna
+  *Salida*). *Activar seleccionados* crea el símbolo con la salida de esa fila.
+* **Protección por noticias** (`news_protect`, desactivada): al empezar la pausa
+  previa a una noticia relevante, si la posición va ganando el SL pasa a la entrada;
+  si va perdiendo se mantiene o se cierra (`news_protect_losing`). Solo en vivo: el
+  backtest no conoce las noticias pasadas.
+* **Operaciones parecidas** (informativo): con una posición abierta, el detalle del
+  símbolo muestra qué pasó en el backtest con las operaciones que tras el mismo número
+  de velas iban por el mismo resultado (± 0,25 R): cuántas son, qué parte acabó
+  ganando y el resultado medio si se mantiene frente a cerrar ahora. Con menos de 15
+  casos lo indica como "sin base para sacar conclusiones". **No actúa**.
+
+Todo viene desactivado por defecto y, mientras siga así, los bots no repiten la
+búsqueda de parámetros al reiniciar.
+
 ### Noticias económicas
 
 Con `news_filter` (activado) el bot **no abre operaciones** desde
@@ -452,6 +480,7 @@ Todas las claves y sus valores por defecto: `risk_config.example.json`.
 | `news_filter`, `news_impact` | true, alto | Pausa por noticias de las divisas del símbolo; `medio` incluye impacto medio |
 | `news_minutes_before`, `news_minutes_after` | 30, 30 | Ventana sin abrir operaciones alrededor de la noticia |
 | `news_close_positions` | false | Cerrar las posiciones del bot antes de la noticia |
+| `news_protect`, `news_protect_losing` | false, mantener | Antes de la noticia: SL a la entrada si va ganando; si pierde, mantener o cerrar |
 | `news_url`, `news_refresh_hours` | Forex Factory, 6 | Calendario (JSON semanal) y cada cuánto se descarga |
 | `correlation_filter`, `correlation_threshold`, `max_correlated_positions` | true, 0.8, 1 | Control de posiciones correlacionadas en la misma dirección |
 | `min_trades_per_week`, `stability_check` | 2, true | Preferencia de frecuencia; rechazo de parámetros frágiles |
@@ -527,7 +556,7 @@ configuración / símbolo / cuenta no DEMO · `3` conexión MT5 · `4` validaci�
    (para eso está *Cerrar posiciones de los bots…*).
 7. **Con `daily_loss_scope = bots`, el riesgo de sus operaciones manuales no lo
    controla el bot** (use `cuenta` si quiere que cuenten).
-8. **Probado en Linux con un MetaTrader5 simulado** (218 tests y la ventana
+8. **Probado en Linux con un MetaTrader5 simulado** (227 tests y la ventana
    recorrida en Xvfb). En Windows con MT5 real falta la prueba del usuario; los
    lanzadores `.bat`/`.ps1` solo se han revisado de forma estática.
 

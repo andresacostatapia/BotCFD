@@ -462,3 +462,57 @@ def test_backtest_details_and_indicator_lines(synthetic_ohlc: pd.DataFrame) -> N
     for name, p in STRATEGY_PARAMS.items():
         lines = se.indicator_lines(cache, p)
         assert lines and all(len(v) == len(cache) for v in lines.values()), name
+
+
+# ------------------------------------------------------- salidas dinámicas
+def _trend_df(n: int = 900, slope: float = 0.0004) -> pd.DataFrame:
+    rng = np.random.default_rng(5)
+    close = 1.0 + slope * np.arange(n) + rng.normal(0, 0.00005, n)
+    open_ = np.r_[close[0] - slope, close[:-1]]
+    return pd.DataFrame({"time": pd.date_range("2025-01-01", periods=n, freq="h"), "open": open_,
+                         "high": np.maximum(open_, close) + 0.0002, "low": np.minimum(open_, close) - 0.0002,
+                         "close": close})
+
+
+def test_let_profits_run_extends_tp_in_trends() -> None:
+    cache = se.IndicatorCache(_trend_df())
+    params = {"lookback": 20, "trend": 50, "sl_mult": 1.5, "tp_mult": 2.0}
+    fixed = se.backtest(cache, params, 0, len(cache), {"exit_management": "ninguna"})
+    run = se.backtest(cache, {**params, "run_trigger": 0.8, "run_extend": 1.0, "trail_mult": 2.0},
+                      0, len(cache), {"exit_management": "dejar_correr"})
+    assert fixed.trades and run.trades
+    assert max(d["r"] for d in fixed.details) <= 2.0 / 1.5 + 0.05     # nunca más allá del TP
+    assert any(d["extended"] > 0 for d in run.details)
+    assert max(d["r"] for d in run.details) > 2.0 / 1.5 + 0.5           # dejó correr la ganancia
+    assert run.net_profit > fixed.net_profit
+
+
+def test_opposite_signal_and_no_progress_exits(synthetic_ohlc: pd.DataFrame) -> None:
+    cache = se.IndicatorCache(synthetic_ohlc)
+    params = {"fast": 10, "slow": 40, "rsi_buy": 50.0, "rsi_sell": 50.0, "sl_mult": 3.0, "tp_mult": 4.0}
+    sig = se.signal_array(cache, params)
+    m = se.backtest(cache, params, 0, len(cache), {"exit_on_opposite": True})
+    opp = [d for d in m.details if d["reason"] == "señal contraria"]
+    assert opp and all(sig[d["exit_idx"]] == -d["side"] for d in opp)
+    m2 = se.backtest(cache, params, 0, len(cache), {"exit_if_losing_bars": 5}, record_paths=True)
+    slow = [d for d in m2.details if d["reason"] == "sin avance"]
+    assert slow and all(d["r"] < 0 and d["exit_idx"] - (d["entry_idx"] - 1) >= 5 for d in slow)
+    assert all("path" in d and len(d["path"]) >= 1 for d in m2.details if d["exit_idx"] > d["entry_idx"])
+
+
+def test_dejar_correr_search_space() -> None:
+    space = se.build_search_space({"strategy": "ruptura", "evolve_sl_tp": True, "exit_management": "dejar_correr"})
+    assert {"run_trigger", "run_extend", "trail_mult"} <= set(space)
+    p = se.normalize_params({"lookback": 20, "trend": 50, "run_trigger": 2.0, "run_extend": 0.1})
+    assert p["run_trigger"] == 0.95 and p["run_extend"] == 0.5
+
+
+def test_similar_trades() -> None:
+    details = [{"r": 1.3, "path": [0.2, -0.4, -0.5]}, {"r": -1.0, "path": [0.1, -0.6, -0.9]},
+               {"r": -1.0, "path": [-0.2, -0.5]}, {"r": 2.0, "path": [0.5]}]
+    out = se.similar_trades(details, bars_open=2, r_now=-0.5, tol=0.15, min_cases=3)
+    assert out["cases"] == 3 and out["enough"]
+    assert out["win_share"] == pytest.approx(1 / 3, abs=1e-3) and out["mean_final_r"] == pytest.approx(-0.23, abs=0.01)
+    few = se.similar_trades(details, bars_open=3, r_now=-0.5, tol=0.15, min_cases=3)
+    assert few["cases"] == 1 and not few["enough"]
+    assert se.similar_trades([], 1, 0.0)["cases"] == 0

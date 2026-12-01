@@ -44,14 +44,14 @@ VALID_STRATEGIES: tuple[str, ...] = ("cruce_medias", "reversion_media", "ruptura
 AUTO_STRATEGY: str = "auto"
 #: Estrategias que admite un perfil (las concretas + automática).
 PROFILE_STRATEGIES: tuple[str, ...] = VALID_STRATEGIES + (AUTO_STRATEGY,)
-VALID_EXIT_MODES: tuple[str, ...] = ("ninguna", "breakeven", "trailing")
+VALID_EXIT_MODES: tuple[str, ...] = ("ninguna", "breakeven", "trailing", "dejar_correr")
 VALID_ASSET_CLASSES: tuple[str, ...] = ("auto", "forex", "indice", "materia", "cripto", "accion", "otro")
 
 #: Claves propias de cada símbolo/perfil. Todo lo demás es configuración general.
 PROFILE_KEYS: tuple[str, ...] = (
     "symbol", "timeframe", "strategy", "max_spread", "magic", "enabled", "simulation",
     "asset_class", "session_hours", "avoid_open_minutes", "flat_before_close_minutes",
-    "long_only", "commission_override",
+    "long_only", "commission_override", "exit_override",
 )
 
 #: Valores que el modo acciones usa cuando el perfil los deja en automático (-1).
@@ -199,6 +199,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "be_atr_mult": 1.0,               # break-even al avanzar N x ATR (si no se evoluciona)
     "trail_atr_mult": 2.0,            # distancia del trailing en ATR (si no se evoluciona)
     "max_bars_in_trade": 0,           # cierre por tiempo tras N velas (0 = desactivado)
+    "exit_on_opposite": False,        # cerrar si la estrategia da la señal contraria
+    "exit_if_losing_bars": 0,         # cerrar si tras N velas va perdiendo (0 = desactivado)
+    "run_trigger": 0.8,               # dejar correr: fracción del TP alcanzada para ampliarlo (si no se evoluciona)
+    "run_extend_atr": 1.0,            # dejar correr: ampliación del TP en ATR (si no se evoluciona)
+    "exit_override": "",              # (por símbolo) gestión de la salida propia; "" = la general
     # --- Avanzadas: ejecución ---
     "atr_period": 14,
     "sl_atr_mult": 1.5,
@@ -234,6 +239,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "news_minutes_before": 30,        # minutos antes de la noticia sin abrir operaciones
     "news_minutes_after": 30,         # minutos después de la noticia sin abrir operaciones
     "news_close_positions": False,    # cerrar las posiciones del bot antes de la noticia
+    "news_protect": False,            # antes de la noticia: SL a break-even si va ganando
+    "news_protect_losing": "mantener",  # …y si va perdiendo: "mantener" | "cerrar"
     "news_url": "https://nfs.faireconomy.media/ff_calendar_thisweek.json",  # calendario (JSON semanal)
     "news_refresh_hours": 6,          # cada cuánto se descarga el calendario (compartido por todos los bots)
     "correlation_filter": True,       # evita posiciones muy correlacionadas en la misma dirección
@@ -475,6 +482,23 @@ def validate_config(config: dict[str, Any]) -> list[str]:
 
     if config.get("exit_management") not in VALID_EXIT_MODES:
         errors.append(f"'exit_management' debe ser uno de {VALID_EXIT_MODES}")
+    if config.get("exit_override", "") not in ("",) + VALID_EXIT_MODES:
+        errors.append(f"'exit_override' debe estar vacío o ser uno de {VALID_EXIT_MODES}")
+    if not isinstance(config.get("exit_on_opposite", False), bool):
+        errors.append("'exit_on_opposite' debe ser true/false")
+    elb = config.get("exit_if_losing_bars", 0)
+    if isinstance(elb, bool) or not isinstance(elb, int) or not 0 <= elb <= 1000:
+        errors.append("'exit_if_losing_bars' debe ser un entero entre 0 y 1000")
+    rt = config.get("run_trigger", 0.8)
+    if isinstance(rt, bool) or not isinstance(rt, (int, float)) or not 0.3 <= float(rt) <= 1.0:
+        errors.append("'run_trigger' debe estar entre 0.3 y 1.0")
+    rx = config.get("run_extend_atr", 1.0)
+    if isinstance(rx, bool) or not isinstance(rx, (int, float)) or not 0.1 <= float(rx) <= 10:
+        errors.append("'run_extend_atr' debe estar entre 0.1 y 10")
+    if not isinstance(config.get("news_protect", False), bool):
+        errors.append("'news_protect' debe ser true/false")
+    if config.get("news_protect_losing", "mantener") not in ("mantener", "cerrar"):
+        errors.append("'news_protect_losing' debe ser 'mantener' o 'cerrar'")
 
     hours = config.get("trading_hours")
     if not isinstance(hours, str) or (hours.strip() and parse_hours(hours) is None):
@@ -613,6 +637,14 @@ def load_config(path: Path | None = None, *, must_exist: bool = True) -> dict[st
     errors = validate_config(config)
     if errors:
         raise ValueError("Configuración inválida:\n  - " + "\n  - ".join(errors))
+    return apply_profile_overrides(config)
+
+
+def apply_profile_overrides(config: dict[str, Any]) -> dict[str, Any]:
+    """Aplica los ajustes propios del símbolo que sustituyen a los generales (salida)."""
+    override = str(config.get("exit_override") or "")
+    if override in VALID_EXIT_MODES:
+        config = {**config, "exit_management": override}
     return config
 
 

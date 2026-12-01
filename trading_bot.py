@@ -42,7 +42,7 @@ from bot_common import (
 )
 from risk_manager import RiskManager
 from strategy_evolver import (
-    IndicatorCache, asset_config, backtest, compute_signal, evolve_parameters, warmup_bars,
+    IndicatorCache, asset_config, backtest, compute_signal, evolve_parameters, similar_trades, warmup_bars,
 )
 
 logger = logging.getLogger("trading_bot")
@@ -128,9 +128,21 @@ def losing_streak(deals: list[dict[str, Any]]) -> int:
     return streak
 
 
+#: Claves añadidas después: solo cuentan en la huella si no tienen su valor por defecto,
+#: para que actualizar el programa no obligue a todos los bots a buscar de nuevo.
+OPTIONAL_EVOLUTION_KEYS: tuple[str, ...] = (
+    "exit_on_opposite", "exit_if_losing_bars", "run_trigger", "run_extend_atr",
+)
+
+
 def config_fingerprint(config: dict[str, Any]) -> str:
     """Huella corta de las claves de ``EVOLUTION_KEYS`` (para saber si se puede reutilizar)."""
+    from bot_common import DEFAULT_CONFIG
+
     data = {k: config.get(k) for k in EVOLUTION_KEYS}
+    for key in OPTIONAL_EVOLUTION_KEYS:
+        if config.get(key, DEFAULT_CONFIG.get(key)) != DEFAULT_CONFIG.get(key):
+            data[key] = config.get(key)
     return hashlib.sha1(json.dumps(data, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
 
 
@@ -368,6 +380,8 @@ class TradingBot:
         self.params_source = ""  # cómo se obtuvieron: búsqueda nueva / reutilizados / conservados
         self.loss_streak = 0
         self._adaptive_ready = False
+        #: trayectorias de las operaciones del backtest (para "operaciones parecidas")
+        self.trade_paths: list[dict[str, Any]] = []
         self.halt_notified = False
         # Modo acciones: tipo de activo, sesión detectada y reglas efectivas
         self.asset_class = "otro"
@@ -520,6 +534,7 @@ class TradingBot:
                 self.last_evolution_iso = now_iso()
                 logger.warning("Nueva búsqueda DESCARTADA (%s); se MANTIENEN los parámetros actuales: %s",
                                result["reason"], why)
+                self.build_trade_paths(df)
                 return True
             logger.warning("Los parámetros actuales ya no se conservan: %s", why)
 
@@ -539,6 +554,7 @@ class TradingBot:
 
         self.params = result["params"]
         self.params_source = f"búsqueda nueva ({reason})"
+        self.build_trade_paths(df)
         logger.info(
             "Parámetros ACEPTADOS (%s%s): %s | PF IS=%.3f | PF OOS=%.3f",
             result.get("backend"), f", estrategia {result['strategy']}" if result.get("auto") else "",
@@ -609,6 +625,37 @@ class TradingBot:
                 "pf": round(float(m.profit_factor), 3), "win_rate": round(float(m.win_rate), 3),
                 "checked": now_iso()}
 
+    def build_trade_paths(self, df: Any) -> None:
+        """Backtest de los parámetros actuales con trayectorias, para "operaciones parecidas"."""
+        self.trade_paths = []
+        if self.params is None or df is None or getattr(df, "empty", True):
+            return
+        try:
+            cache = IndicatorCache(df, int(self.config["atr_period"]))
+            metrics = backtest(cache, self.params, 0, len(cache), self.rules, record_paths=True)
+            self.trade_paths = [{"r": d["r"], "path": d.get("path") or []} for d in metrics.details]
+        except Exception:  # noqa: BLE001 - informativo
+            logger.debug("No se pudieron calcular las trayectorias", exc_info=True)
+
+    def similar_for(self, pos: Any, tick: Any) -> dict[str, Any] | None:
+        """Estadística de operaciones parecidas del backtest para una posición abierta."""
+        if not self.trade_paths or tick is None or not getattr(tick, "time", 0):
+            return None
+        side = 1 if getattr(pos, "type", 0) == 0 else -1
+        entry = float(pos.price_open)
+        rec = self.registry.get(pos.ticket)
+        risk = float(rec.get("risk") or 0.0)
+        if risk <= 0 and rec.get("atr"):
+            risk = float((self.params or {}).get("sl_mult", self.config["sl_atr_mult"])) * float(rec["atr"])
+        if risk <= 0:
+            risk = abs(entry - float(getattr(pos, "sl", 0.0) or 0.0))
+        opened = int(getattr(pos, "time", 0) or 0)
+        if risk <= 0 or not opened:
+            return None
+        price = tick.bid if side == 1 else tick.ask
+        bars_open = max(1, (int(tick.time) - opened) // mt5c.timeframe_seconds(self.config["timeframe"]))
+        return similar_trades(self.trade_paths, bars_open, (price - entry) * side / risk)
+
     def maybe_check_health(self, positions: list[Any]) -> None:
         """
         Vigilancia periódica (``health_check_hours``): si con las velas nuevas los
@@ -673,6 +720,7 @@ class TradingBot:
         self.params_adopted_at = float(saved.get("adopted_at_epoch") or evolved_at)
         self.last_health_ts = 0.0  # revisar la salud en el primer ciclo
         self.params_source = f"reutilizados (aceptados el {saved.get('timestamp', '?')})"
+        self.build_trade_paths(df)
         logger.info("Se REUTILIZAN los parámetros aceptados el %s (hace %.1f h): %s. Próxima re-evolución "
                     "en %.0f h.", saved.get("timestamp", "?"), age_h, self.params, hours - age_h)
         return True
@@ -1041,8 +1089,11 @@ class TradingBot:
         tick = mt5c.get_tick(symbol)
         self.last_tick = tick
         if positions:
-            self.manage_positions(positions, sig, tick)
+            if self.manage_positions(positions, sig, tick):
+                positions = mt5c.get_positions(symbol, magic)  # alguna se cerró (p. ej. señal contraria)
+                self.last_positions = positions
             self.close_before_news(positions)
+            self.protect_before_news(positions)
         news = self.news_check()
         signal_txt = {1: "COMPRA", -1: "VENTA"}.get(sig["signal"], "ninguna")
 
@@ -1171,6 +1222,44 @@ class TradingBot:
                 logger.warning("Cerrando #%s antes de la noticia %s", pos.ticket, event.local_text())
                 mt5c.close_position(pos, int(self.config["deviation"]))
         self.notifier.send(f"Posiciones cerradas antes de la noticia {event.local_text()}")
+
+    def protect_before_news(self, positions: list[Any], now: float | None = None) -> None:
+        """
+        Con ``news_protect``, al entrar en la ventana previa a una noticia relevante:
+        si la posición va ganando, SL a la entrada (break-even); si va perdiendo, se
+        mantiene o se cierra según ``news_protect_losing``. Una vez por noticia y posición.
+        """
+        cfg = self.config
+        if not positions or not cfg.get("news_protect") or not cfg.get("news_filter"):
+            return
+        now = time.time() if now is None else now
+        event = self.news_check(now)
+        if event is None or event.ts < now:
+            return  # solo ANTES de la noticia
+        tick = mt5c.get_tick(cfg["symbol"])
+        if tick is None:
+            return
+        min_stop = mt5c.get_min_stop_distance(cfg["symbol"])
+        for pos in positions:
+            rec = self.registry.get(pos.ticket)
+            if rec.get("news_protected") == event.ts:
+                continue
+            side = 1 if getattr(pos, "type", 0) == 0 else -1
+            price = tick.bid if side == 1 else tick.ask
+            entry = float(pos.price_open)
+            current = float(getattr(pos, "sl", 0.0) or 0.0)
+            if (price - entry) * side > 0:
+                improves = current == 0.0 or (entry - current) * side > 0
+                if improves and (price - entry) * side >= min_stop:
+                    self._change_sltp(pos, entry, None, f"protección por noticia {event.local_text()}: "
+                                                        "va ganando, SL a la entrada")
+            elif cfg.get("news_protect_losing") == "cerrar":
+                self._close_for(pos, f"protección por noticia {event.local_text()}: va perdiendo")
+            else:
+                logger.info("Noticia %s: #%s va perdiendo; se mantiene con su SL (news_protect_losing = "
+                            "mantener).", event.local_text(), pos.ticket)
+            rec["news_protected"] = event.ts
+            self.registry.set(pos.ticket, rec)
 
     # ---------------------------------------------------------- correlación
     def correlation(self, other: str) -> float | None:
@@ -1327,7 +1416,7 @@ class TradingBot:
             return "orden rechazada por el bróker"
         ticket = int(getattr(result, "order", 0) or 0)
         if ticket:
-            self.registry.set(ticket, {"atr": atr_value, "entry": price, "best": price,
+            self.registry.set(ticket, {"atr": atr_value, "entry": price, "best": price, "risk": sl_dist,
                                        "side": 1 if side == "buy" else -1, "opened": now_iso()})
         self.notifier.send(f"ORDEN {side.upper()} {lot:.2f} @ {price:.6g} | SL {sl:.6g} | TP {tp:.6g}")
         return None
@@ -1373,59 +1462,119 @@ class TradingBot:
         return hour_allowed(int(nxt.hour), spec)
 
     # ------------------------------------------------- gestión de posiciones
-    def manage_positions(self, positions: list[Any], sig: dict[str, Any], tick: Any) -> None:
-        """Break-even, trailing y cierre por tiempo sobre las posiciones abiertas del bot."""
+    def _close_for(self, pos: Any, reason: str) -> None:
+        """Cierra una posición del bot (o lo simula) indicando el motivo en el log y en el aviso."""
+        if self.dry_run:
+            logger.info("[DRY-RUN] cerraría #%s: %s", pos.ticket, reason)
+            return
+        logger.warning("Cerrando #%s: %s", pos.ticket, reason)
+        if mt5c.close_position(pos, int(self.config["deviation"])):
+            self.notifier.send(f"Posición #{pos.ticket} cerrada: {reason}")
+
+    def _change_sltp(self, pos: Any, sl: float | None, tp: float | None, reason: str) -> None:
+        """Mueve SL y/o TP (o lo simula) y deja constancia del motivo."""
+        parts = ([f"SL {float(getattr(pos, 'sl', 0) or 0):.6g} -> {sl:.6g}"] if sl is not None else []) \
+            + ([f"TP {float(getattr(pos, 'tp', 0) or 0):.6g} -> {tp:.6g}"] if tp is not None else [])
+        text = f"#{pos.ticket}: {' · '.join(parts)} ({reason})"
+        if self.dry_run:
+            logger.info("[DRY-RUN] Gestión de la salida %s", text)
+            return
+        logger.info("Gestión de la salida %s", text)
+        mt5c.modify_position_sltp(pos, sl, tp)
+
+    def manage_positions(self, positions: list[Any], sig: dict[str, Any], tick: Any) -> bool:
+        """
+        Gestión de las posiciones abiertas del bot, con las mismas reglas que el backtest:
+        cierre por tiempo, por "sin avance" y por señal contraria; break-even, trailing y
+        "dejar correr" (ampliar el TP con la tendencia a favor y pasar a trailing).
+        El SL solo se ACERCA, nunca se aleja. Devuelve True si cerró alguna posición.
+        """
+        from strategy_evolver import RUN_ADX_MIN, RUN_MAX_EXTENSIONS
+
         cfg = self.config
         mode = str(cfg.get("exit_management", "ninguna"))
         max_bars = int(cfg.get("max_bars_in_trade", 0) or 0)
-        if mode == "ninguna" and not max_bars:
-            return
+        losing_bars = int(cfg.get("exit_if_losing_bars", 0) or 0)
+        opposite = bool(cfg.get("exit_on_opposite"))
+        if mode == "ninguna" and not (max_bars or losing_bars or opposite):
+            return False
         params = self.params or {}
         tf_sec = mt5c.timeframe_seconds(cfg["timeframe"])
         server_now = int(tick.time) if tick is not None and getattr(tick, "time", 0) else None
         spec = mt5c.get_symbol_spec(cfg["symbol"])
         step = spec.tick_size if spec else 0.0
         min_stop = mt5c.get_min_stop_distance(cfg["symbol"])
+        closed = False
         for pos in positions:
             side = 1 if getattr(pos, "type", 0) == 0 else -1
             rec = self.registry.get(pos.ticket)
             atr_e = float(rec.get("atr") or sig.get("atr") or 0.0)
             opened = int(getattr(pos, "time", 0) or 0)
-            if max_bars and server_now and opened and (server_now - opened) // tf_sec >= max_bars:
-                if self.dry_run:
-                    logger.info("[DRY-RUN] cerraría #%s por tiempo (%d velas)", pos.ticket, max_bars)
-                else:
-                    logger.info("Cierre por tiempo de #%s (%d velas abiertas).", pos.ticket, max_bars)
-                    mt5c.close_position(pos, int(cfg["deviation"]))
-                continue
-            if tick is None or atr_e <= 0 or mode == "ninguna":
-                continue
-            price = tick.bid if side == 1 else tick.ask
+            bars_open = (server_now - opened) // tf_sec if server_now and opened else None
+            price = (tick.bid if side == 1 else tick.ask) if tick is not None else None
             entry = float(pos.price_open)
+            # 1) cierres anticipados
+            reason = ""
+            if max_bars and bars_open is not None and bars_open >= max_bars:
+                reason = f"cierre por tiempo ({max_bars} velas)"
+            elif (losing_bars and bars_open is not None and bars_open >= losing_bars and price is not None
+                  and (price - entry) * side < 0):
+                reason = f"sin avance: {bars_open} velas y sigue en pérdidas"
+            elif opposite and sig.get("signal") == -side:
+                reason = "señal contraria de la estrategia"
+            if reason:
+                self._close_for(pos, reason)
+                closed = True
+                continue
+            if price is None or atr_e <= 0 or mode == "ninguna":
+                continue
+            # 2) mejor precio alcanzado
             best = float(rec.get("best", entry))
             best = max(best, price) if side == 1 else min(best, price)
             if best != rec.get("best"):
                 rec.setdefault("atr", atr_e)
                 rec["best"] = best
                 self.registry.set(pos.ticket, rec)
-            target = None
+            # 3) nuevo SL / TP
+            target, new_tp, why = None, None, mode
             if mode == "breakeven":
                 be = float(params.get("be_mult", cfg["be_atr_mult"]))
                 if (best - entry) * side >= be * atr_e:
-                    target = entry
+                    target, why = entry, "break-even"
             elif mode == "trailing":
                 trail = float(params.get("trail_mult", cfg["trail_atr_mult"]))
-                target = best - side * trail * atr_e
-            if target is None:
-                continue
-            current = float(getattr(pos, "sl", 0.0) or 0.0)
-            improves = current == 0.0 or (target - current) * side > max(step, 1e-12)
-            room = (price - target) * side >= max(min_stop, step)
-            if improves and room:
-                if self.dry_run:
-                    logger.info("[DRY-RUN] movería el SL de #%s a %.6g (%s)", pos.ticket, target, mode)
-                else:
-                    mt5c.modify_position_sl(pos, target)
+                target, why = best - side * trail * atr_e, "trailing"
+            elif mode == "dejar_correr":
+                trigger = float(params.get("run_trigger", cfg.get("run_trigger", 0.8)))
+                extend = float(params.get("run_extend", cfg.get("run_extend_atr", 1.0)))
+                trail = float(params.get("trail_mult", cfg["trail_atr_mult"]))
+                ext = int(rec.get("extensions", 0))
+                tp_now = float(getattr(pos, "tp", 0.0) or 0.0)
+                adx_now = sig.get("adx")
+                trend_ok = adx_now is not None and adx_now >= RUN_ADX_MIN and (sig.get("bar_dir") or 0) * side > 0
+                if (tp_now and ext < RUN_MAX_EXTENSIONS and trend_ok
+                        and (best - entry) * side >= trigger * (tp_now - entry) * side):
+                    new_tp = tp_now + side * extend * atr_e
+                    ext += 1
+                    rec["extensions"] = ext
+                    self.registry.set(pos.ticket, rec)
+                    why = (f"dejar correr: {trigger:.0%} del TP alcanzado con tendencia a favor (ADX "
+                           f"{adx_now:.0f}); TP ampliado {extend:.2f}x ATR, ampliación {ext}")
+                if ext:
+                    trail_target = best - side * trail * atr_e
+                    target = max(entry, trail_target) if side == 1 else min(entry, trail_target)
+                    if new_tp is None:
+                        why = "dejar correr: trailing"
+            new_sl = None
+            if target is not None:
+                current = float(getattr(pos, "sl", 0.0) or 0.0)
+                improves = current == 0.0 or (target - current) * side > max(step, 1e-12)
+                room = (price - target) * side >= max(min_stop, step)
+                if improves and room:  # solo se ACERCA el SL, nunca se aleja
+                    new_sl = target
+            if new_sl is not None or new_tp is not None:
+                self._change_sltp(pos, new_sl, new_tp, why)
+        return closed
 
     def track_closed_positions(self, positions: list[Any]) -> None:
         """Detecta posiciones cerradas desde la última revisión (por SL, TP o a mano)."""
@@ -1672,6 +1821,7 @@ class TradingBot:
                     "price_open": getattr(p, "price_open", None),
                     "sl": getattr(p, "sl", None), "tp": getattr(p, "tp", None),
                     "profit": getattr(p, "profit", None),
+                    "similar": self.similar_for(p, tick),
                 } for p in self.last_positions],
             )
         except Exception:  # noqa: BLE001 - el estado nunca debe tumbar el bot

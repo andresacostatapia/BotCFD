@@ -908,3 +908,100 @@ def test_champion_not_loaded_when_incompatible_or_old(fake, config_file) -> None
     bot.params = None
     history(5 * 168)
     assert bot.load_champion() is False                      # demasiado antiguos (> 4 x 168 h)
+
+
+# ------------------------------------------------- gestión dinámica en vivo
+def _live_pos(fake, bot, side=0, entry=1.1000, sl=1.0985, tp=1.1020, opened=None):
+    from types import SimpleNamespace
+
+    pos = SimpleNamespace(ticket=11, symbol="EURUSD", volume=0.1, magic=bot.config["magic"], type=side,
+                          price_open=entry, sl=sl, tp=tp, profit=0.0, time=opened or 1_000_000)
+    fake.positions = [pos]
+    bot.registry.set(11, {"atr": 0.001, "entry": entry, "best": entry, "risk": abs(entry - sl)})
+    return pos
+
+
+def _tick(bid, t=1_000_000 + 3600):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(bid=bid, ask=bid + 0.0001, time=t)
+
+
+def test_live_let_profits_run(fake, config_file) -> None:
+    bot = _fresh_bot(config_file)
+    bot.dry_run_forced = False
+    bot.config.update(exit_management="dejar_correr", trail_atr_mult=2.0, run_trigger=0.8, run_extend_atr=1.0)
+    bot.forced_dry_run = False
+    bot.config["simulation"] = False
+    pos = _live_pos(fake, bot)
+    sig = {"signal": 0, "atr": 0.001, "adx": 30.0, "bar_dir": 1.0}
+    assert bot.manage_positions([pos], sig, _tick(1.1018)) is False
+    assert pos.tp == pytest.approx(1.1030) and pos.sl == pytest.approx(1.1000)   # TP ampliado, SL a la entrada
+    assert bot.registry.get(11)["extensions"] == 1
+    # sin tendencia (ADX bajo) no se amplía más, pero el trailing sigue acercando el SL
+    sig_weak = {**sig, "adx": 12.0}
+    bot.manage_positions([pos], sig_weak, _tick(1.1035))
+    assert pos.tp == pytest.approx(1.1030) and pos.sl == pytest.approx(1.1015)
+    # el SL nunca se aleja
+    bot.manage_positions([pos], sig_weak, _tick(1.1010))
+    assert pos.sl == pytest.approx(1.1015)
+
+
+def test_live_exit_on_opposite_and_no_progress(fake, config_file) -> None:
+    bot = _fresh_bot(config_file)
+    bot.forced_dry_run = False
+    bot.config.update(simulation=False, exit_on_opposite=True)
+    pos = _live_pos(fake, bot)
+    assert bot.manage_positions([pos], {"signal": -1, "atr": 0.001}, _tick(1.1005)) is True
+    assert fake.positions == []
+    bot.config.update(exit_on_opposite=False, exit_if_losing_bars=3)
+    pos = _live_pos(fake, bot)
+    assert bot.manage_positions([pos], {"signal": 0, "atr": 0.001}, _tick(1.0995, 1_000_000 + 2 * 3600)) is False
+    assert fake.positions                                                  # aún 2 velas
+    assert bot.manage_positions([pos], {"signal": 0, "atr": 0.001}, _tick(1.0995, 1_000_000 + 3 * 3600)) is True
+    assert fake.positions == []
+    pos = _live_pos(fake, bot)                                             # 3 velas pero ganando: sigue
+    assert bot.manage_positions([pos], {"signal": 0, "atr": 0.001}, _tick(1.1005, 1_000_000 + 3 * 3600)) is False
+
+
+def test_news_protection(fake, config_file, monkeypatch) -> None:
+    import news_filter as nf
+
+    bot = _fresh_bot(config_file)
+    bot.forced_dry_run = False
+    bot.config.update(simulation=False, news_protect=True)
+    event = nf.NewsEvent(ts=10_000.0, currency="USD", impact="High", title="NFP")
+    monkeypatch.setattr(bot, "news_check", lambda now=None: event)
+    pos = _live_pos(fake, bot)
+    monkeypatch.setattr(fake, "symbol_info_tick", lambda symbol: _tick(1.1010))
+    bot.protect_before_news([pos], now=9_000.0)
+    assert pos.sl == pytest.approx(1.1000)                                 # ganando: SL a la entrada
+    pos.sl = 1.0985
+    bot.protect_before_news([pos], now=9_100.0)
+    assert pos.sl == pytest.approx(1.0985)                                 # una vez por noticia
+    # perdiendo: se mantiene por defecto; con "cerrar" se cierra
+    pos = _live_pos(fake, bot)
+    monkeypatch.setattr(fake, "symbol_info_tick", lambda symbol: _tick(1.0990))
+    bot.protect_before_news([pos], now=9_000.0)
+    assert fake.positions == [pos]
+    bot.registry.set(11, {"atr": 0.001})
+    bot.config["news_protect_losing"] = "cerrar"
+    bot.protect_before_news([pos], now=9_000.0)
+    assert fake.positions == []
+    # después de la noticia no se hace nada
+    pos = _live_pos(fake, bot)
+    bot.protect_before_news([pos], now=10_500.0)
+    assert fake.positions == [pos]
+
+
+def test_similar_trades_for_open_position(fake, config_file) -> None:
+    bot = _fresh_bot(config_file)
+    bot.params = {"lookback": 20, "trend": 50, "sl_mult": 1.5, "tp_mult": 2.0}
+    bot.build_trade_paths(mt5_connector.get_rates("EURUSD", "H1", 2000))
+    assert bot.trade_paths and all("path" in t for t in bot.trade_paths)
+    pos = _live_pos(fake, bot, entry=1.1000, sl=1.0985)            # riesgo 0.0015
+    sim = bot.similar_for(pos, _tick(1.09925, 1_000_000 + 3 * 3600))  # 3 velas, -0.5R
+    assert sim["bars_open"] == 3 and sim["r_now"] == pytest.approx(-0.5, abs=0.01)
+    assert sim["cases"] >= 0 and "enough" in sim
+    bot.trade_paths = []
+    assert bot.similar_for(pos, _tick(1.1, 1_000_000 + 3600)) is None

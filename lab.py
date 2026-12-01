@@ -37,7 +37,7 @@ from typing import Any, Callable
 import pandas as pd
 
 from bot_common import (
-    BASE_DIR, LOG_DIR, VALID_STRATEGIES, VALID_TIMEFRAMES, load_global_config, now_iso,
+    BASE_DIR, LOG_DIR, VALID_EXIT_MODES, VALID_STRATEGIES, VALID_TIMEFRAMES, load_global_config, now_iso,
     setup_logging, write_json_atomic,
 )
 from strategy_evolver import asset_config, evolve_parameters
@@ -47,7 +47,8 @@ logger = logging.getLogger("lab")
 RESULTS_PATH: Path = LOG_DIR / "lab_results.json"
 STOP_FLAG: Path = LOG_DIR / "stop_lab.flag"
 
-Job = tuple[str, str, str]  # (símbolo, timeframe, estrategia)
+#: (símbolo, timeframe, estrategia) o (símbolo, timeframe, estrategia, modo de salida)
+Job = tuple[str, ...]
 
 
 # ---------------------------------------------------------------------------
@@ -65,17 +66,21 @@ def evaluate_job(job: Job, df: pd.DataFrame, config: dict[str, Any], spread: flo
     ``meta`` = {"asset_class", "long_only"} del símbolo: con acciones se aplican
     el horario de la sesión, la comisión en % y las demás reglas (``asset_config``).
     """
-    symbol, timeframe, strategy = job
+    symbol, timeframe, strategy = job[0], job[1], job[2]
+    exit_mode = job[3] if len(job) > 3 and job[3] else None
     meta = meta or {}
     asset = str(meta.get("asset_class") or "otro")
-    cfg = asset_config({**config, "symbol": symbol, "timeframe": timeframe, "strategy": strategy},
-                       asset, bool(meta.get("long_only")), df)
+    base = {**config, "symbol": symbol, "timeframe": timeframe, "strategy": strategy}
+    if exit_mode:
+        base["exit_management"] = exit_mode
+    cfg = asset_config(base, asset, bool(meta.get("long_only")), df)
     started = time.monotonic()
     try:
         res = evolve_parameters(df, pop=int(cfg["population"]), gens=int(cfg["generations"]), config=cfg)
     except Exception as exc:  # noqa: BLE001 - un fallo no debe tumbar el laboratorio
         return {"symbol": symbol, "timeframe": timeframe, "strategy": strategy, "accepted": False,
-                "reason": f"error: {exc}", "error": True}
+                "reason": f"error: {exc}", "error": True, "exit": cfg.get("exit_management"),
+                "exit_compared": bool(exit_mode)}
     is_m = res.get("in_sample") or {}
     oos = res.get("out_of_sample") or {}
     windows = res.get("windows") or []
@@ -95,6 +100,9 @@ def evaluate_job(job: Job, df: pd.DataFrame, config: dict[str, Any], spread: flo
         "trades_per_week": res.get("trades_per_week"),
         "net_oos": oos.get("net_profit"),
         "dd_oos": oos.get("max_drawdown"),
+        "dd_losses_oos": oos.get("dd_losses"),
+        "exit": cfg.get("exit_management", "ninguna"),
+        "exit_compared": bool(exit_mode),
         "windows": f"{positives}/{len(windows)}" if windows else "",
         "bars": len(df),
         "spread": spread,
@@ -209,6 +217,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--symbols", required=True, help="lista separada por comas, p. ej. EURUSD,US500")
     p.add_argument("--timeframes", default="M15,H1", help=f"de {','.join(VALID_TIMEFRAMES)}")
     p.add_argument("--strategies", default="all", help=f"'all' o de {','.join(VALID_STRATEGIES)}")
+    p.add_argument("--exits", default="", help="comparar modos de salida, p. ej. ninguna,trailing,dejar_correr "
+                                               "('' = la de la configuración general)")
     p.add_argument("--bars", type=int, default=0, help="velas de historial (0 = las de la config. general)")
     p.add_argument("--workers", type=int, default=0, help="procesos en paralelo (0 = automático)")
     p.add_argument("--out", type=Path, default=RESULTS_PATH)
@@ -224,8 +234,10 @@ def main(argv: list[str] | None = None) -> int:
     timeframes = [t.strip().upper() for t in args.timeframes.split(",") if t.strip()]
     strategies = (list(VALID_STRATEGIES) if args.strategies.strip().lower() == "all"
                   else [s.strip() for s in args.strategies.split(",") if s.strip()])
+    exits = [e.strip() for e in args.exits.split(",") if e.strip()]
     bad = ([t for t in timeframes if t not in VALID_TIMEFRAMES]
-           + [s for s in strategies if s not in VALID_STRATEGIES])
+           + [s for s in strategies if s not in VALID_STRATEGIES]
+           + [e for e in exits if e not in VALID_EXIT_MODES])
     if not symbols or not timeframes or not strategies or bad:
         logger.error("Argumentos inválidos: %s", bad or "faltan símbolos/timeframes/estrategias")
         return 2
@@ -255,7 +267,10 @@ def main(argv: list[str] | None = None) -> int:
     for p in problems:
         logger.warning("Omitido: %s", p)
 
-    jobs = [(s, t, st) for s in symbols for t in timeframes for st in strategies]
+    if exits:
+        jobs: list[Job] = [(s, t, st, e) for s in symbols for t in timeframes for st in strategies for e in exits]
+    else:
+        jobs = [(s, t, st) for s in symbols for t in timeframes for st in strategies]
     total = sum(1 for j in jobs if (j[0], j[1]) in data)
     payload: dict[str, Any] = {"started": now_iso(), "finished": None, "bars": bars,
                                "symbols": symbols, "timeframes": timeframes, "strategies": strategies,
@@ -270,7 +285,8 @@ def main(argv: list[str] | None = None) -> int:
         _emit("LAB_RESULT", result)
         _emit("LAB_PROGRESS", {"stage": "evolucion", "done": done, "total": n,
                                "message": f"{done}/{n}: {result['symbol']} {result['timeframe']} "
-                                          f"{result['strategy']} -> "
+                                          f"{result['strategy']}"
+                                          f"{' (' + result['exit'] + ')' if result.get('exit_compared') else ''} -> "
                                           f"{'ACEPTADA' if result['accepted'] else 'descartada'}"})
 
     results = run_lab(jobs, data, config, spreads, workers, on_result, STOP_FLAG.exists, meta)

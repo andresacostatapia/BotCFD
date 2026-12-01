@@ -80,3 +80,26 @@ def test_lab_main_rejects_bad_args() -> None:
     assert lab.main(["--symbols", "EURUSD", "--timeframes", "D7"]) == 2
     with pytest.raises(SystemExit):
         lab.main([])
+
+
+def test_lab_compares_exit_modes(synthetic_ohlc: pd.DataFrame, monkeypatch, tmp_path, capsys) -> None:
+    data = {("EURUSD", "H1"): synthetic_ohlc}
+    jobs = [("EURUSD", "H1", "ruptura", e) for e in ("ninguna", "trailing", "dejar_correr")]
+    results = lab.run_lab(jobs, data, _config(), {}, workers=1)
+    assert sorted(r["exit"] for r in results) == ["dejar_correr", "ninguna", "trailing"]
+    assert all(r["exit_compared"] for r in results)
+    run = next(r for r in results if r["exit"] == "dejar_correr")
+    assert {"run_trigger", "run_extend", "trail_mult"} <= set(run["params"] or {})
+    plain = lab.evaluate_job(("EURUSD", "H1", "ruptura"), synthetic_ohlc, _config(), None)
+    assert plain["exit"] == _config()["exit_management"] and not plain["exit_compared"]
+    # línea de comandos
+    fake = FakeMT5(synthetic_ohlc)
+    monkeypatch.setattr(mt5_connector, "mt5", fake)
+    monkeypatch.setattr(mt5_connector, "_connected", False)
+    monkeypatch.setattr(lab, "load_global_config", lambda base: _config())
+    monkeypatch.setattr(lab, "STOP_FLAG", tmp_path / "stop_lab.flag")
+    out = tmp_path / "lab.json"
+    assert lab.main(["--symbols", "EURUSD", "--timeframes", "H1", "--strategies", "ruptura", "--exits",
+                     "ninguna,dejar_correr", "--bars", "1500", "--workers", "1", "--out", str(out)]) == 0
+    assert len(json.loads(out.read_text(encoding="utf-8"))["results"]) == 2
+    assert lab.main(["--symbols", "EURUSD", "--exits", "magia"]) == 2

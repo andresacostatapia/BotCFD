@@ -642,6 +642,28 @@ def modify_position_sl(position: Any, new_sl: float) -> bool:
     return False
 
 
+def modify_position_sltp(position: Any, new_sl: float | None, new_tp: float | None) -> bool:
+    """Cambia el SL y/o el TP de una posición (None = mantener el actual)."""
+    m = _require_mt5()
+    sl = float(getattr(position, "sl", 0.0) or 0.0) if new_sl is None else _round_price(position.symbol, new_sl)
+    tp = float(getattr(position, "tp", 0.0) or 0.0) if new_tp is None else _round_price(position.symbol, new_tp)
+    request: dict[str, Any] = {
+        "action": m.TRADE_ACTION_SLTP,
+        "symbol": position.symbol,
+        "position": int(position.ticket),
+        "sl": sl,
+        "tp": tp,
+        "magic": int(position.magic),
+    }
+    result = m.order_send(request)
+    if result is not None and result.retcode in SUCCESS_RETCODES:
+        logger.info("Posición #%s: SL %.6g · TP %.6g", position.ticket, sl, tp)
+        return True
+    logger.warning("No se pudo cambiar SL/TP de #%s: %s", position.ticket,
+                   result.comment if result is not None else m.last_error())
+    return False
+
+
 #: Magic de las operaciones de prueba (no cuentan como operaciones de ningún bot).
 TEST_MAGIC: int = 20259999
 TEST_COMMENT: str = "MT5Bot prueba"

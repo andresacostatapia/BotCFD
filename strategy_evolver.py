@@ -119,10 +119,19 @@ EXIT_SPACES: dict[str, dict[str, tuple[type, float, float]]] = {
     "ninguna": {},
     "breakeven": {"be_mult": (float, 0.5, 2.5)},
     "trailing": {"trail_mult": (float, 1.0, 3.5)},
+    # Dejar correr: al alcanzar run_trigger x (distancia al TP) con la tendencia a favor,
+    # el TP se amplía run_extend x ATR y el SL pasa a trailing (trail_mult x ATR).
+    "dejar_correr": {"run_trigger": (float, 0.5, 0.95), "run_extend": (float, 0.5, 3.0),
+                     "trail_mult": (float, 1.0, 3.5)},
 }
+#: "Dejar correr": ADX mínimo para considerar que la tendencia sigue a favor y
+#: máximo de ampliaciones del TP por operación.
+RUN_ADX_MIN: float = 20.0
+RUN_MAX_EXTENSIONS: int = 5
 #: Todas las claves opcionales que pueden aparecer en unos parámetros.
 EXTRA_SPACE: dict[str, tuple[type, float, float]] = {
     **SLTP_SPACE, **REGIME_SPACE, **EXIT_SPACES["breakeven"], **EXIT_SPACES["trailing"],
+    **EXIT_SPACES["dejar_correr"],
 }
 
 RSI_PERIOD: int = 14
@@ -158,6 +167,11 @@ _DEFAULTS: dict[str, Any] = {
     "be_atr_mult": 1.0,
     "trail_atr_mult": 2.0,
     "max_bars_in_trade": 0,
+    # Salidas dinámicas (desactivadas por defecto)
+    "exit_on_opposite": False,
+    "exit_if_losing_bars": 0,
+    "run_trigger": 0.8,
+    "run_extend_atr": 1.0,
     # Modo acciones (desactivado por defecto; ver asset_config()).
     "session_hours": "",
     "avoid_open_minutes": 0,
@@ -643,6 +657,9 @@ def compute_signal(df: pd.DataFrame, params: dict[str, Any], atr_period: int = 1
         "slow_ma": float(cache.sma(int(params["slow"]))[last]) if cross else None,
         "indicators": indicators,
         "waiting": waiting,
+        # para la gestión dinámica de la salida: fuerza de la tendencia y dirección de la vela
+        "adx": float(cache.adx[last]) if math.isfinite(float(cache.adx[last])) else None,
+        "bar_dir": float(np.sign(cache.close_np[last] - cache.open_[last])),
         "bar_time": cache.df["time"].iloc[last] if "time" in cache.df.columns else last,
     }
 
@@ -771,9 +788,13 @@ def backtest(
     start: int,
     end: int,
     config: dict[str, Any] | None = None,
+    record_paths: bool = False,
 ) -> BacktestMetrics:
     """
     Backtest de una posición a la vez en el rango de velas [start, end).
+
+    Con ``record_paths`` cada operación de ``details`` incluye ``path``: su resultado
+    flotante al cierre de cada vela, en múltiplos del riesgo inicial (R).
 
     * Entrada a la apertura de la vela siguiente a la señal, si esa vela está
       dentro del horario permitido (``trading_hours``).
@@ -781,7 +802,14 @@ def backtest(
     * Si SL y TP se tocan en la misma vela se asume SL (conservador).
     * Gestión de la salida (``exit_management``), aplicada al cierre de cada vela:
       ``breakeven`` mueve el SL a la entrada cuando el precio avanza ``be_mult`` x ATR;
-      ``trailing`` arrastra el SL a ``trail_mult`` x ATR del mejor precio.
+      ``trailing`` arrastra el SL a ``trail_mult`` x ATR del mejor precio;
+      ``dejar_correr``: al alcanzar ``run_trigger`` x (distancia al TP) con la tendencia a
+      favor (ADX >= ``RUN_ADX_MIN`` y vela cerrada a favor) el TP se amplía
+      ``run_extend`` x ATR (hasta ``RUN_MAX_EXTENSIONS`` veces), el SL pasa al menos a la
+      entrada y después hace trailing a ``trail_mult`` x ATR.
+    * ``exit_on_opposite``: cierre al cierre de la vela en la que la estrategia da la
+      señal contraria (y se puede abrir la contraria en la siguiente).
+    * ``exit_if_losing_bars`` = N > 0: cierre si tras N velas la operación va perdiendo.
     * ``max_bars_in_trade`` > 0: cierre al cierre de la vela N.
     * Posición abierta al final del rango -> se cierra al último cierre.
     * Coste: ``commission_per_trade`` + spread histórico de la vela de entrada
@@ -798,6 +826,11 @@ def backtest(
     be_mult = float(params.get("be_mult", cfg["be_atr_mult"]))
     trail_mult = float(params.get("trail_mult", cfg["trail_atr_mult"]))
     max_bars = int(cfg.get("max_bars_in_trade", 0) or 0)
+    run_trigger = float(params.get("run_trigger", cfg["run_trigger"]))
+    run_extend = float(params.get("run_extend", cfg["run_extend_atr"]))
+    opposite = bool(cfg.get("exit_on_opposite"))
+    losing_bars = int(cfg.get("exit_if_losing_bars", 0) or 0)
+    adx_arr = cache.adx if mode == "dejar_correr" else None
 
     sig = signal_array(cache, params)
     allowed = (cache.session_allowed(str(cfg.get("trading_hours", "")))
@@ -832,6 +865,10 @@ def backtest(
         else:
             sl, tp = entry + sl_mult * atr_i, entry - tp_mult * atr_i
         best = entry
+        sl0 = sl
+        extensions = 0
+        path: list[float] = []
+        risk = sl_mult * atr_i
 
         exit_price = c[end - 1]
         exit_idx = end - 1
@@ -857,6 +894,14 @@ def backtest(
             if flat_bars and cache.bars_to_close[j] < flat_bars:  # cierre antes del fin de sesión
                 exit_price, exit_idx, why = c[j], j, "fin de sesión"
                 break
+            if record_paths:
+                path.append(round(float((c[j] - entry) * side / risk), 3) if risk > 0 else 0.0)
+            if losing_bars and (j - i) >= losing_bars and (c[j] - entry) * side < 0:
+                exit_price, exit_idx, why = c[j], j, "sin avance"
+                break
+            if opposite and sig[j] == -side:
+                exit_price, exit_idx, why = c[j], j, "señal contraria"
+                break
             # Gestión de la salida con la información de la vela j (vale desde la j+1).
             if side == 1:
                 best = max(best, hi[j])
@@ -870,19 +915,56 @@ def backtest(
                     sl = min(sl, entry)
                 elif mode == "trailing":
                     sl = min(sl, best + trail_mult * atr_i)
+            if mode == "dejar_correr":
+                trend_ok = (adx_arr is not None and math.isfinite(adx_arr[j]) and adx_arr[j] >= RUN_ADX_MIN
+                            and (c[j] - o[j]) * side > 0)
+                if (extensions < RUN_MAX_EXTENSIONS and trend_ok
+                        and (best - entry) * side >= run_trigger * (tp - entry) * side):
+                    tp += side * run_extend * atr_i
+                    extensions += 1
+                if extensions:  # tras la primera ampliación: SL al menos en la entrada y trailing
+                    trail = best - side * trail_mult * atr_i
+                    sl = max(sl, entry, trail) if side == 1 else min(sl, entry, trail)
 
         pnl = (exit_price - entry) * side - commission - cache.spread[i + 1] - pct * entry
         pnls.append(float(pnl))
         log.append((i + 1, exit_idx, int(side)))
-        details.append({"entry_idx": i + 1, "exit_idx": int(exit_idx), "side": int(side),
-                        "entry": float(entry), "exit": float(exit_price), "pnl": float(pnl),
-                        "reason": why if why != "SL" or abs(sl - entry) > 0 else "break-even"})
+        if why == "SL" and sl != sl0:
+            why = "break-even" if abs(sl - entry) < 1e-12 else "SL movido (trailing)"
+        detail = {"entry_idx": i + 1, "exit_idx": int(exit_idx), "side": int(side),
+                  "entry": float(entry), "exit": float(exit_price), "pnl": float(pnl),
+                  "reason": why, "extended": extensions,
+                  "r": round(float((exit_price - entry) * side / risk), 3) if risk > 0 else 0.0}
+        if record_paths:
+            detail["path"] = path
+        details.append(detail)
         i = max(exit_idx, i + 1)  # tras salir se pueden buscar nuevas señales
 
     metrics = metrics_from_pnls(pnls, float(cfg["pf_cap"]))
     metrics.log = log
     metrics.details = details
     return metrics
+
+
+def similar_trades(details: list[dict[str, Any]], bars_open: int, r_now: float,
+                   tol: float = 0.25, min_cases: int = 15) -> dict[str, Any]:
+    """
+    "Operaciones parecidas": entre las operaciones del backtest (con ``path``), las que
+    tras ``bars_open`` velas iban a ``r_now`` ± ``tol`` (en múltiplos del riesgo, R).
+    Devuelve cuántas son, qué parte acabó ganando, el resultado final medio (lo que
+    "valía" mantenerla) y el resultado si se cerrara ahora. Es informativo: con menos de
+    ``min_cases`` casos ``enough`` es False (no hay base para sacar conclusiones).
+    """
+    idx = max(0, int(bars_open) - 1)
+    finals = [float(d["r"]) for d in details
+              if len(d.get("path") or []) > idx and abs(float(d["path"][idx]) - r_now) <= tol]
+    out: dict[str, Any] = {"cases": len(finals), "bars_open": int(bars_open), "r_now": round(float(r_now), 2),
+                           "enough": len(finals) >= min_cases}
+    if finals:
+        arr = np.asarray(finals)
+        out.update(win_share=round(float((arr > 0).mean()), 3), mean_final_r=round(float(arr.mean()), 2),
+                   median_final_r=round(float(np.median(arr)), 2))
+    return out
 
 
 def fitness_from_metrics(metrics: BacktestMetrics, min_trades: int) -> float:
@@ -1363,7 +1445,7 @@ def evolve_parameters(
 
 __all__ = [
     "SEARCH_SPACE", "SLTP_SPACE", "STRATEGY_SPACES", "TREND_STRATEGIES", "parameter_stability",
-    "monte_carlo", "span_weeks", "frequency_factor", "drawdown_factor", "indicator_lines", "STRATEGY_LABELS", "DEFAULT_STRATEGY",
+    "monte_carlo", "similar_trades", "span_weeks", "frequency_factor", "drawdown_factor", "indicator_lines", "STRATEGY_LABELS", "DEFAULT_STRATEGY",
     "strategy_of", "warmup_bars", "describe_state", "walk_forward_windows", "metrics_from_pnls",
     "REGIME_SPACE", "EXIT_SPACES", "EXTRA_SPACE", "adx", "detect_session_hours", "asset_config", "build_search_space", "evolve_parameters", "backtest", "compute_signal", "signal_array",
     "IndicatorCache", "BacktestMetrics", "fitness_from_metrics", "make_fitness",
