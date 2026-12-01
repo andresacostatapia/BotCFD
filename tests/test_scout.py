@@ -129,3 +129,15 @@ def test_main_once_reports_connection_error(monkeypatch, capsys) -> None:
     assert scout.main(["--once"]) == 1
     out = capsys.readouterr().out
     assert '"stage": "error"' in out and "no se pudo conectar" in out
+
+
+def test_select_universe_skips_symbols_that_fail() -> None:
+    symbols = [{"name": "BTCUSD", "category": "Crypto"}, {"name": "ETHUSD", "category": "Crypto"}]
+
+    def cost(name: str) -> float:
+        if name == "BTCUSD":
+            raise ValueError("datos raros")
+        return 0.05
+
+    chosen, skipped = scout.select_universe(symbols, ["Crypto"], 5, 0.2, cost)
+    assert chosen == ["ETHUSD"] and "BTCUSD" in skipped[0]

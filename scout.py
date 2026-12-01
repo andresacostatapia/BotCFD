@@ -92,7 +92,12 @@ def select_universe(symbols: list[dict[str, Any]], categories: list[str], max_sy
     ranked: list[tuple[float, str]] = []
     skipped: list[str] = []
     for s in pool:
-        ratio = cost_ratio(s["name"])
+        try:
+            ratio = cost_ratio(s["name"])
+        except Exception as exc:  # noqa: BLE001 - un símbolo raro no detiene la exploración
+            logger.warning("Explorador: se omite %s (%s)", s["name"], exc)
+            skipped.append(f"{s['name']}: error al leer datos ({exc})")
+            continue
         if ratio is None:
             skipped.append(f"{s['name']}: sin datos")
         elif ratio > max_spread_atr:

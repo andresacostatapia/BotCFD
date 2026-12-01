@@ -189,20 +189,24 @@ def load_data(symbols: list[str], timeframes: list[str], bars: int,
     spreads: dict[str, float | None] = {}
     problems: list[str] = []
     for symbol in symbols:
-        if not mt5c.ensure_symbol(symbol):
-            problems.append(f"{symbol}: no existe en el bróker")
-            continue
-        sp = mt5c.get_spread(symbol)
-        spreads[symbol] = None if sp != sp else sp
-        if meta is not None:
-            asset, long_only = mt5c.symbol_asset_info(symbol)
-            meta[symbol] = {"asset_class": asset, "long_only": long_only}
-        for tf in timeframes:
-            df = mt5c.get_rates(symbol, tf, bars + 1)
-            if df.empty or len(df) < 400:
-                problems.append(f"{symbol} {tf}: datos insuficientes ({len(df)} velas)")
+        try:
+            if not mt5c.ensure_symbol(symbol):
+                problems.append(f"{symbol}: no existe en el bróker")
                 continue
-            data[(symbol, tf)] = df.iloc[:-1].reset_index(drop=True)
+            sp = mt5c.get_spread(symbol)
+            spreads[symbol] = None if sp != sp else sp
+            if meta is not None:
+                asset, long_only = mt5c.symbol_asset_info(symbol)
+                meta[symbol] = {"asset_class": asset, "long_only": long_only}
+            for tf in timeframes:
+                df = mt5c.get_rates(symbol, tf, bars + 1)
+                if df.empty or len(df) < 400:
+                    problems.append(f"{symbol} {tf}: datos insuficientes ({len(df)} velas)")
+                    continue
+                data[(symbol, tf)] = df.iloc[:-1].reset_index(drop=True)
+        except Exception as exc:  # noqa: BLE001 - un símbolo raro no detiene el resto
+            logger.warning("Se omite %s: error al leer sus datos (%s)", symbol, exc)
+            problems.append(f"{symbol}: error al leer datos ({exc})")
     return data, spreads, problems
 
 
