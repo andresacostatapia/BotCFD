@@ -61,19 +61,20 @@ PALETTES: dict[str, dict[str, str]] = {
         "GREEN": "#1b7f3b", "RED": "#c62828", "ORANGE": "#b26a00", "BLUE": "#1565c0", "GREY": "#7a8591",
         "BORDER": "#d5dbe3", "BORDER2": "#b8c1cc", "GRID": "#e9edf2", "TIP": "#fffbe6",
         "NEUTRAL": "#e3e8ee", "OK_BG": "#e3f4e8", "WARN_BG": "#fdebd3", "FIELD": "#fefefe",
-        "SELECT": "#cfe3fa", "TAB": "#dfe4ea",
+        "SELECT": "#cfe3fa", "TAB": "#dfe4ea", "TAB_OFF": "#e2e7ed", "HOVER": "#d3dbe5",
     },
     "oscuro": {
         "BG": "#161b22", "CARD": "#1f2630", "HEADER": "#0b0f14", "TEXT": "#e6edf3", "MUTED": "#8b98a5",
         "GREEN": "#56d364", "RED": "#ff7b72", "ORANGE": "#e3a33b", "BLUE": "#58a6ff", "GREY": "#8b949e",
         "BORDER": "#30363d", "BORDER2": "#4a5360", "GRID": "#262d36", "TIP": "#2d333b",
         "NEUTRAL": "#262d36", "OK_BG": "#16301f", "WARN_BG": "#3a2b12", "FIELD": "#0d1117",
-        "SELECT": "#1f4f80", "TAB": "#262d36",
+        "SELECT": "#1f4f80", "TAB": "#262d36", "TAB_OFF": "#10151c", "HOVER": "#2b3441",
     },
 }
 THEME = "claro"
 C_BG = C_CARD = C_HEADER = C_TEXT = C_MUTED = C_GREEN = C_RED = C_ORANGE = C_BLUE = C_GREY = ""
 C_BORDER = C_BORDER2 = C_GRID = C_TIP = C_NEUTRAL = C_OK_BG = C_WARN_BG = C_FIELD = C_SELECT = C_TAB = ""
+C_TAB_OFF = C_HOVER = ""
 
 
 def set_palette(name: str) -> dict[str, str]:
@@ -1672,41 +1673,61 @@ class ControlCenter(tk.Tk):
         style.configure("Danger.TButton", foreground=C_RED, padding=(10, 6))
         style.configure("TButton", padding=(10, 5))
         if current == "clam":
+            # Bordes planos: en clam "lightcolor"/"darkcolor" dibujan un relieve 3D que en
+            # oscuro se ve como líneas claras; se igualan al borde.
+            flat = {"bordercolor": C_BORDER, "lightcolor": C_BORDER, "darkcolor": C_BORDER}
             style.configure(".", background=C_BG, foreground=C_TEXT, fieldbackground=C_FIELD,
-                            bordercolor=C_BORDER, lightcolor=C_CARD, darkcolor=C_BORDER,
                             troughcolor=C_BG, selectbackground=C_SELECT, selectforeground=C_TEXT,
-                            insertcolor=C_TEXT, arrowcolor=C_TEXT, focuscolor=C_BORDER2)
-            style.configure("TButton", background=C_CARD, foreground=C_TEXT, bordercolor=C_BORDER2)
-            style.map("TButton", background=[("disabled", C_BG), ("pressed", C_SELECT), ("active", C_TAB)],
-                      foreground=[("disabled", C_MUTED)])
-            style.configure("Accent.TButton", background=C_SELECT, foreground=C_TEXT)
-            style.map("Accent.TButton", background=[("disabled", C_BG), ("active", C_BLUE)],
-                      foreground=[("disabled", C_MUTED)])
-            style.configure("Danger.TButton", background=C_CARD, foreground=C_RED)
-            style.configure("TEntry", fieldbackground=C_FIELD, foreground=C_TEXT, insertcolor=C_TEXT)
-            style.map("TEntry", fieldbackground=[("disabled", C_BG)])
+                            insertcolor=C_TEXT, arrowcolor=C_TEXT, focuscolor=C_BORDER2, **flat)
+            style.configure("TButton", background=C_CARD, foreground=C_TEXT, **flat)
+            style.map("TButton",
+                      background=[("disabled", C_BG), ("pressed", C_SELECT), ("active", C_HOVER)],
+                      foreground=[("disabled", C_MUTED)],
+                      bordercolor=[("focus", C_BORDER2)], lightcolor=[("active", C_HOVER)],
+                      darkcolor=[("active", C_HOVER)])
+            style.configure("Accent.TButton", background=C_SELECT, foreground=C_TEXT,
+                            bordercolor=C_BLUE, lightcolor=C_SELECT, darkcolor=C_SELECT)
+            style.map("Accent.TButton", background=[("disabled", C_BG), ("pressed", C_BLUE), ("active", C_BLUE)],
+                      foreground=[("disabled", C_MUTED), ("active", C_CARD if THEME == "oscuro" else "#ffffff")],
+                      lightcolor=[("active", C_BLUE)], darkcolor=[("active", C_BLUE)])
+            style.configure("Danger.TButton", background=C_CARD, foreground=C_RED, **flat)
+            style.configure("TEntry", fieldbackground=C_FIELD, foreground=C_TEXT, insertcolor=C_TEXT, **flat)
+            style.map("TEntry", fieldbackground=[("disabled", C_BG)], bordercolor=[("focus", C_BLUE)],
+                      lightcolor=[("focus", C_BLUE)], darkcolor=[("focus", C_BLUE)])
             style.configure("TCombobox", fieldbackground=C_FIELD, background=C_CARD, foreground=C_TEXT,
-                            arrowcolor=C_TEXT)
+                            arrowcolor=C_TEXT, **flat)
             style.map("TCombobox", fieldbackground=[("readonly", C_FIELD), ("disabled", C_BG)],
                       foreground=[("readonly", C_TEXT), ("disabled", C_MUTED)],
-                      selectbackground=[("readonly", C_FIELD)], selectforeground=[("readonly", C_TEXT)])
-            style.configure("Treeview", background=C_CARD, fieldbackground=C_CARD, foreground=C_TEXT,
-                            bordercolor=C_BORDER)
+                      background=[("active", C_HOVER)],
+                      selectbackground=[("readonly", C_FIELD)], selectforeground=[("readonly", C_TEXT)],
+                      bordercolor=[("focus", C_BLUE)])
+            style.configure("Treeview", background=C_CARD, fieldbackground=C_CARD, foreground=C_TEXT, **flat)
             style.map("Treeview", background=[("selected", C_SELECT)], foreground=[("selected", C_TEXT)])
-            style.configure("Treeview.Heading", background=C_TAB, foreground=C_TEXT, bordercolor=C_BORDER)
-            style.map("Treeview.Heading", background=[("active", C_GRID)])
-            style.configure("TNotebook", background=C_BG, bordercolor=C_BORDER)
-            style.configure("TNotebook.Tab", background=C_TAB, foreground=C_TEXT, bordercolor=C_BORDER)
-            style.map("TNotebook.Tab", background=[("selected", C_BG)], foreground=[("selected", C_TEXT)])
-            style.configure("TCheckbutton", indicatorbackground=C_FIELD, indicatorforeground=C_TEXT)
-            style.map("TCheckbutton", background=[("active", C_BG)],
-                      indicatorbackground=[("selected", C_FIELD), ("active", C_FIELD)])
-            style.configure("TScrollbar", background=C_CARD, troughcolor=C_BG, bordercolor=C_BORDER,
-                            arrowcolor=C_TEXT)
-            style.map("TScrollbar", background=[("active", C_TAB)])
-            style.configure("TProgressbar", background=C_BLUE, troughcolor=C_CARD)
+            style.configure("Treeview.Heading", background=C_TAB, foreground=C_TEXT, relief="flat", **flat)
+            style.map("Treeview.Heading", background=[("active", C_HOVER)])
+            # Pestañas: la activa con el mismo fondo que su contenido, texto claro y un marco de
+            # color de acento; las inactivas más apagadas, que se iluminan al pasar el ratón.
+            style.configure("TNotebook", background=C_BG, tabmargins=(2, 6, 2, 0), **flat)
+            style.configure("TNotebook.Tab", background=C_TAB_OFF, foreground=C_MUTED, padding=(18, 7),
+                            bordercolor=C_BORDER, lightcolor=C_TAB_OFF, darkcolor=C_TAB_OFF)
+            style.map("TNotebook.Tab",
+                      background=[("selected", C_BG), ("active", C_HOVER)],
+                      foreground=[("selected", C_TEXT), ("active", C_TEXT)],
+                      lightcolor=[("selected", C_BG), ("active", C_HOVER)],
+                      darkcolor=[("selected", C_BG), ("active", C_HOVER)],
+                      bordercolor=[("selected", C_BLUE)],
+                      expand=[("selected", (1, 2, 1, 0))])
+            style.configure("TCheckbutton", indicatorbackground=C_FIELD, indicatorforeground=C_TEXT,
+                            upperbordercolor=C_BORDER2, lowerbordercolor=C_BORDER2)
+            style.map("TCheckbutton", background=[("active", C_BG)], foreground=[("disabled", C_MUTED)],
+                      indicatorbackground=[("selected", C_FIELD), ("active", C_HOVER)])
+            style.configure("TScrollbar", background=C_TAB, troughcolor=C_BG, arrowcolor=C_MUTED,
+                            gripcount=0, **flat)
+            style.map("TScrollbar", background=[("active", C_HOVER)], arrowcolor=[("active", C_TEXT)])
+            style.configure("TProgressbar", background=C_BLUE, troughcolor=C_CARD, **flat)
+            style.configure("TLabelframe", background=C_BG, **flat)
             style.configure("TPanedwindow", background=C_BG)
-            style.configure("Sash", background=C_BORDER)
+            style.configure("Sash", background=C_BORDER, sashthickness=5)
         # Lista desplegable de los combobox (solo afecta a las que se abran después)
         self.option_add("*TCombobox*Listbox.background", C_FIELD)
         self.option_add("*TCombobox*Listbox.foreground", C_TEXT)
