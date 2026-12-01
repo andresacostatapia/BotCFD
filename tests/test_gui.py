@@ -96,3 +96,45 @@ def test_symbol_search_with_spanish_synonyms() -> None:
     assert bot_gui.symbol_matches(eur, "eur usd")
     assert not bot_gui.symbol_matches(eur, "oro")
     assert bot_gui.symbol_matches(eur, "majors")
+
+
+def test_palettes_and_themed_colors() -> None:
+    assert set(bot_gui.PALETTES["claro"]) == set(bot_gui.PALETTES["oscuro"])
+    try:
+        mapping = bot_gui.set_palette("oscuro")
+        assert bot_gui.C_BG == bot_gui.PALETTES["oscuro"]["BG"]
+        assert mapping[bot_gui.PALETTES["claro"]["CARD"].lower()] == bot_gui.PALETTES["oscuro"]["CARD"]
+        # colores fijados al importar (p. ej. los de PHASES) se traducen a la paleta activa
+        assert bot_gui.themed(bot_gui.PALETTES["claro"]["GREEN"]) == bot_gui.PALETTES["oscuro"]["GREEN"]
+        assert bot_gui.themed("#123456") == "#123456"
+        assert bot_gui.sign_color(-1) == bot_gui.PALETTES["oscuro"]["RED"]
+    finally:
+        bot_gui.set_palette("claro")
+    assert bot_gui.C_BG == bot_gui.PALETTES["claro"]["BG"]
+    assert bot_gui.themed(bot_gui.C_GREEN) == bot_gui.C_GREEN
+
+
+def test_apply_theme_recolors_live_widgets(monkeypatch) -> None:
+    import tkinter as tk
+
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("sin pantalla")
+    root.destroy()
+    app = bot_gui.ControlCenter()
+    try:
+        app.update()
+        card = app.card_account
+        assert card.cget("bg") == bot_gui.PALETTES["claro"]["CARD"]
+        app.apply_theme("oscuro")
+        app.update()
+        assert card.cget("bg") == bot_gui.PALETTES["oscuro"]["CARD"]
+        assert str(app.cget("bg")) == bot_gui.PALETTES["oscuro"]["BG"]
+        assert app.log_text.cget("bg") == "#0f1720"  # el log no cambia
+        app.apply_theme("claro")
+        app.update()
+        assert card.cget("bg") == bot_gui.PALETTES["claro"]["CARD"]
+    finally:
+        bot_gui.set_palette("claro")
+        app.destroy()

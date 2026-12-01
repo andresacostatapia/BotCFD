@@ -815,3 +815,18 @@ def test_force_evolve_flag_skips_reuse(fake, config_file, monkeypatch) -> None:
     assert calls == []                      # reutilizó los parámetros guardados
     trading_bot.main(["--config", str(config_file), "--dry-run", "--force-evolve"])
     assert len(calls) == 1
+
+
+def test_refresh_live_data_between_reviews(fake, config_file) -> None:
+    from types import SimpleNamespace
+
+    bot = _fresh_bot(config_file)
+    bot.known_tickets = set()
+    bot._deals_time = 123.0
+    fake.positions = [SimpleNamespace(ticket=3, symbol="EURUSD", volume=0.1, magic=bot.config["magic"],
+                                      type=0, price_open=1.1, sl=1.0, tp=1.2, profit=-2.5, time=0)]
+    bot.refresh_live_data()
+    assert [p.ticket for p in bot.last_positions] == [3] and bot.last_tick is not None
+    assert bot._deals_time == 0.0  # cambió el conjunto de posiciones: se relee el historial
+    mt5_connector.safe_shutdown()
+    bot.refresh_live_data()  # sin conexión: no hace nada ni falla

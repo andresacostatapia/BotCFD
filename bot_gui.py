@@ -53,16 +53,59 @@ logger = logging.getLogger("bot_gui")
 # ---------------------------------------------------------------------------
 # Estilo y textos
 # ---------------------------------------------------------------------------
-C_BG = "#eef1f5"
-C_CARD = "#ffffff"
-C_HEADER = "#1f2a37"
-C_TEXT = "#1f2933"
-C_MUTED = "#6b7785"
-C_GREEN = "#1b7f3b"
-C_RED = "#c62828"
-C_ORANGE = "#b26a00"
-C_BLUE = "#1565c0"
-C_GREY = "#7a8591"
+#: Paletas de color. Las constantes C_* de abajo apuntan a la paleta activa y se
+#: reasignan al cambiar de tema (``set_palette``); el código las lee al dibujar.
+PALETTES: dict[str, dict[str, str]] = {
+    "claro": {
+        "BG": "#eef1f5", "CARD": "#ffffff", "HEADER": "#1f2a37", "TEXT": "#1f2933", "MUTED": "#6b7785",
+        "GREEN": "#1b7f3b", "RED": "#c62828", "ORANGE": "#b26a00", "BLUE": "#1565c0", "GREY": "#7a8591",
+        "BORDER": "#d5dbe3", "BORDER2": "#b8c1cc", "GRID": "#e9edf2", "TIP": "#fffbe6",
+        "NEUTRAL": "#e3e8ee", "OK_BG": "#e3f4e8", "WARN_BG": "#fdebd3", "FIELD": "#fefefe",
+        "SELECT": "#cfe3fa", "TAB": "#dfe4ea",
+    },
+    "oscuro": {
+        "BG": "#161b22", "CARD": "#1f2630", "HEADER": "#0b0f14", "TEXT": "#e6edf3", "MUTED": "#8b98a5",
+        "GREEN": "#56d364", "RED": "#ff7b72", "ORANGE": "#e3a33b", "BLUE": "#58a6ff", "GREY": "#8b949e",
+        "BORDER": "#30363d", "BORDER2": "#4a5360", "GRID": "#262d36", "TIP": "#2d333b",
+        "NEUTRAL": "#262d36", "OK_BG": "#16301f", "WARN_BG": "#3a2b12", "FIELD": "#0d1117",
+        "SELECT": "#1f4f80", "TAB": "#262d36",
+    },
+}
+THEME = "claro"
+C_BG = C_CARD = C_HEADER = C_TEXT = C_MUTED = C_GREEN = C_RED = C_ORANGE = C_BLUE = C_GREY = ""
+C_BORDER = C_BORDER2 = C_GRID = C_TIP = C_NEUTRAL = C_OK_BG = C_WARN_BG = C_FIELD = C_SELECT = C_TAB = ""
+
+
+def set_palette(name: str) -> dict[str, str]:
+    """
+    Activa una paleta ('claro' u 'oscuro') reasignando las constantes C_*.
+    Devuelve el mapa color anterior -> color nuevo (para recolorear lo ya dibujado).
+    """
+    global THEME
+    name = name if name in PALETTES else "claro"
+    old = PALETTES[THEME]
+    new = PALETTES[name]
+    THEME = name
+    for key, value in new.items():
+        globals()[f"C_{key}"] = value
+    mapping: dict[str, str] = {}
+    for key, value in old.items():
+        mapping.setdefault(value.lower(), new[key])
+    return mapping
+
+
+def themed(color: str) -> str:
+    """Traduce un color de la paleta clara (p. ej. fijado al importar) a la paleta activa."""
+    if THEME == "claro" or not color:
+        return color
+    light = PALETTES["claro"]
+    for key, value in light.items():
+        if value.lower() == str(color).lower():
+            return PALETTES[THEME][key]
+    return color
+
+
+set_palette("claro")
 
 FONT = "Segoe UI"
 F_BASE = (FONT, 10)
@@ -182,6 +225,18 @@ BASIC_GROUPS: list[tuple[str, list[Field]]] = [
         Field("telegram_chat_id", "Telegram: chat id", "str", "Opcional. Su id de chat (p. ej. con @userinfobot)"),
         Field("terminal_path", "Ruta terminal64.exe", "str", "Opcional, si hay varias instalaciones de MT5"),
     ]),
+    ("Actualización y apariencia", [
+        Field("theme", "Tema de la ventana", "choice",
+              "claro u oscuro. Se aplica al guardar, sin cerrar la ventana", ("claro", "oscuro")),
+        Field("status_refresh_seconds", "Precios y resultados cada (s)", "int",
+              "Cada cuántos segundos los bots en marcha actualizan precio, posiciones, resultado y "
+              "cuenta en esta ventana. 0 = solo en cada revisión completa"),
+        Field("loop_seconds", "Revisar el mercado cada (s)", "int",
+              "Revisión completa del bot: señales, spread, noticias, gestión de posiciones (break-even, "
+              "trailing). Además revisa siempre justo después de cada cierre de vela"),
+        Field("news_refresh_hours", "Descargar calendario cada (h)", "int",
+              "El calendario de noticias se comparte entre todos los bots (una descarga para todos)"),
+    ]),
     ("Noticias y correlación", [
         Field("news_filter", "Pausa por noticias económicas", "bool",
               "No abre operaciones cerca de noticias de las divisas del símbolo (EURUSD: EUR y USD; "
@@ -236,7 +291,6 @@ ADVANCED_GROUPS: list[tuple[str, list[Field]]] = [
         Field("be_atr_mult", "Break-even fijo (× ATR)", "float", "Solo si no se evoluciona"),
         Field("trail_atr_mult", "Trailing fijo (× ATR)", "float", "Solo si no se evoluciona"),
         Field("atr_period", "Periodo ATR", "int", "Velas del ATR"),
-        Field("loop_seconds", "Revisión cada (s)", "int", "Frecuencia del bucle del bot"),
         Field("heartbeat_seconds", "Mensaje de espera cada (s)", "int", "0 = sin mensajes de espera"),
         Field("deviation", "Deslizamiento máx. (puntos)", "int", "Desviación permitida al enviar órdenes"),
         Field("close_positions_on_error", "Cerrar posiciones si hay error", "bool", "Ante un error inesperado cierra las posiciones del símbolo"),
@@ -251,8 +305,6 @@ ADVANCED_GROUPS: list[tuple[str, list[Field]]] = [
         Field("health_check_hours", "Revisar parámetros cada (h)", "int",
               "Comprueba los parámetros con las velas nuevas (operaciones simuladas). Si su PF cae bajo "
               "'Pausar si PF real <', re-evoluciona sin esperar. 0 = nunca"),
-        Field("news_refresh_hours", "Descargar calendario cada (h)", "int",
-              "El calendario se comparte entre todos los bots (una descarga para todos)"),
         Field("news_url", "URL del calendario", "str", "JSON semanal con el formato de Forex Factory"),
         Field("reuse_evolution", "Reutilizar parámetros al reiniciar", "bool",
               "Al iniciar, usa los parámetros aceptados recientes (misma configuración) en vez de buscar "
@@ -474,7 +526,7 @@ class Tooltip:
         self.tip = tk.Toplevel(self.widget)
         self.tip.wm_overrideredirect(True)
         self.tip.wm_geometry(f"+{x}+{y}")
-        tk.Label(self.tip, text=self.text, bg="#fffbe6", fg=C_TEXT, font=F_SMALL, relief="solid",
+        tk.Label(self.tip, text=self.text, bg=C_TIP, fg=C_TEXT, font=F_SMALL, relief="solid",
                  borderwidth=1, padx=6, pady=3, wraplength=340, justify="left").pack()
 
     def _hide(self, _event: Any = None) -> None:
@@ -487,7 +539,7 @@ class Card(tk.Frame):
     """Tarjeta blanca con título, valor principal y líneas secundarias."""
 
     def __init__(self, master: tk.Widget, title: str, lines: int = 2) -> None:
-        super().__init__(master, bg=C_CARD, highlightbackground="#d5dbe3", highlightthickness=1,
+        super().__init__(master, bg=C_CARD, highlightbackground=C_BORDER, highlightthickness=1,
                          padx=12, pady=8)
         tk.Label(self, text=title.upper(), bg=C_CARD, fg=C_MUTED, font=F_CARD_TITLE,
                  anchor="w").pack(fill="x")
@@ -500,21 +552,22 @@ class Card(tk.Frame):
             lbl.pack(fill="x")
             self.lines.append(lbl)
 
-    def set(self, main: str, color: str = C_TEXT, *lines: tuple[str, str] | str) -> None:
+    def set(self, main: str, color: str = "", *lines: tuple[str, str] | str) -> None:
         """Actualiza el texto principal y las líneas secundarias (texto o (texto, color))."""
-        self.main.configure(text=main, fg=color)
+        self.main.configure(text=main, fg=themed(color) or C_TEXT)
         for i, lbl in enumerate(self.lines):
             item = lines[i] if i < len(lines) else ""
             text, col = (item, C_MUTED) if isinstance(item, str) else item
-            lbl.configure(text=text, fg=col)
+            lbl.configure(text=text, fg=themed(col))
 
 
 #: Números negativos dentro de un texto del log (no fechas como 2026-11-26 ni el "límite -3%").
 NEG_NUMBER_RE = re.compile(r"(?<![\w.:/-])(?<!límite )-\d[\d,]*(?:\.\d+)?%?")
 
 
-def sign_color(value: float | None, neutral: str = C_TEXT) -> str:
+def sign_color(value: float | None, neutral: str = "") -> str:
     """Rojo si es negativo, verde si es positivo, ``neutral`` si es cero o desconocido."""
+    neutral = themed(neutral) or C_TEXT
     if value is None:
         return neutral
     return C_RED if value < 0 else (C_GREEN if value > 0 else neutral)
@@ -532,10 +585,20 @@ def make_tree(master: tk.Widget, columns: list[tuple[str, str, int, str]], heigh
     tree.pack(side="left", fill="both", expand=True)
     scroll.pack(side="right", fill="y")
     tree.frame = frame  # type: ignore[attr-defined]
+    color_tree_tags(tree)
+    _TREES.append(tree)
+    return tree
+
+
+#: Tablas creadas (para recolorear sus etiquetas al cambiar de tema).
+_TREES: list[ttk.Treeview] = []
+
+
+def color_tree_tags(tree: ttk.Treeview) -> None:
+    """Colores de las etiquetas de estado de una tabla según la paleta activa."""
     for tag, color in (("ok", C_GREEN), ("bad", C_RED), ("warn", C_ORANGE), ("idle", C_GREY),
                        ("info", C_BLUE)):
         tree.tag_configure(tag, foreground=color)
-    return tree
 
 
 class Toast(tk.Toplevel):
@@ -543,15 +606,16 @@ class Toast(tk.Toplevel):
 
     active: list[Toast] = []
 
-    def __init__(self, master: tk.Tk, title: str, text: str, color: str = C_BLUE,
+    def __init__(self, master: tk.Tk, title: str, text: str, color: str = "",
                  seconds: int = 8) -> None:
         super().__init__(master)
+        color = themed(color) or C_BLUE
         self.wm_overrideredirect(True)
         try:
             self.attributes("-topmost", True)
         except tk.TclError:
             pass
-        frame = tk.Frame(self, bg=C_CARD, highlightbackground="#b8c1cc", highlightthickness=1)
+        frame = tk.Frame(self, bg=C_CARD, highlightbackground=C_BORDER2, highlightthickness=1)
         frame.pack(fill="both", expand=True)
         tk.Frame(frame, bg=color, width=6).pack(side="left", fill="y")
         body = tk.Frame(frame, bg=C_CARD, padx=10, pady=8)
@@ -586,7 +650,7 @@ class EquityChart(tk.Canvas):
 
     def __init__(self, master: tk.Widget, height: int = 220) -> None:
         super().__init__(master, height=height, bg=C_CARD, highlightthickness=1,
-                         highlightbackground="#d5dbe3")
+                         highlightbackground=C_BORDER)
         self.values: list[float] = []
         self.labels: list[str] = []
         self.bind("<Configure>", lambda _e: self.redraw())
@@ -618,10 +682,10 @@ class EquityChart(tk.Canvas):
             return pad_t + (hi - v) / (hi - lo) * (h - pad_t - pad_b)
 
         for v in (lo, (lo + hi) / 2, hi):
-            self.create_line(pad_l, y(v), w - pad_r, y(v), fill="#eef1f5")
+            self.create_line(pad_l, y(v), w - pad_r, y(v), fill=C_GRID)
             self.create_text(pad_l - 6, y(v), text=f"{v:+.0f}", anchor="e",
                              fill=C_RED if v < 0 else C_MUTED, font=F_SMALL)
-        self.create_line(pad_l, y(0), w - pad_r, y(0), fill="#b8c1cc", dash=(3, 3))
+        self.create_line(pad_l, y(0), w - pad_r, y(0), fill=C_BORDER2, dash=(3, 3))
         pts = [(pad_l + i * sx, y(v)) for i, v in enumerate(vals)]
         color = C_GREEN if vals[-1] >= 0 else C_RED
         # Cada tramo en rojo si termina por debajo de cero (acumulado negativo) y en verde si no.
@@ -811,6 +875,7 @@ class DiagnosticsDialog(tk.Toplevel):
         scroll.pack(side="right", fill="y")
         self.text.pack(side="left", fill="both", expand=True)
         for level, color in self.COLORS.items():
+            color = themed(color)
             self.text.tag_configure(level, foreground=color)
         self.text.tag_configure("title", font=F_BOLD, spacing1=10, spacing3=4)
         bottom = ttk.Frame(self, padding=(12, 6, 12, 12))
@@ -1156,6 +1221,10 @@ class ControlCenter(tk.Tk):
 
     def __init__(self, autostart: bool = False) -> None:
         super().__init__()
+        try:
+            set_palette(str(load_global_config(BASE_DIR).get("theme", "claro")))
+        except ValueError:
+            set_palette("claro")
         self.title("MT5 Bot — Centro de control")
         self.geometry("1280x800")
         self.minsize(1080, 700)
@@ -1214,11 +1283,17 @@ class ControlCenter(tk.Tk):
 
     # ------------------------------------------------------------- estilo
     def _setup_style(self) -> None:
+        """
+        Estilos ttk. Tema claro en Windows: 'vista' (aspecto nativo). Tema oscuro (y Linux):
+        'clam', el único que permite cambiar todos los colores (botones, campos, tablas…).
+        """
         style = ttk.Style(self)
-        if "vista" in style.theme_names():
+        names = style.theme_names()
+        if THEME == "claro" and "vista" in names:
             style.theme_use("vista")
-        elif "clam" in style.theme_names():
+        elif "clam" in names:
             style.theme_use("clam")
+        current = style.theme_use()
         style.configure(".", font=F_BASE)
         style.configure("TNotebook", background=C_BG)
         style.configure("TNotebook.Tab", padding=(18, 7), font=F_BOLD)
@@ -1227,12 +1302,97 @@ class ControlCenter(tk.Tk):
         style.configure("TLabelframe.Label", font=F_BOLD, foreground=C_TEXT, background=C_BG)
         style.configure("TLabel", background=C_BG, foreground=C_TEXT)
         style.configure("Muted.TLabel", background=C_BG, foreground=C_MUTED, font=F_SMALL)
-        style.configure("TCheckbutton", background=C_BG)
+        style.configure("TCheckbutton", background=C_BG, foreground=C_TEXT)
         style.configure("Treeview", rowheight=26, font=F_BASE)
         style.configure("Treeview.Heading", font=F_BOLD)
         style.configure("Accent.TButton", font=F_BOLD, padding=(14, 6))
         style.configure("Danger.TButton", foreground=C_RED, padding=(10, 6))
         style.configure("TButton", padding=(10, 5))
+        if current == "clam":
+            style.configure(".", background=C_BG, foreground=C_TEXT, fieldbackground=C_FIELD,
+                            bordercolor=C_BORDER, lightcolor=C_CARD, darkcolor=C_BORDER,
+                            troughcolor=C_BG, selectbackground=C_SELECT, selectforeground=C_TEXT,
+                            insertcolor=C_TEXT, arrowcolor=C_TEXT, focuscolor=C_BORDER2)
+            style.configure("TButton", background=C_CARD, foreground=C_TEXT, bordercolor=C_BORDER2)
+            style.map("TButton", background=[("disabled", C_BG), ("pressed", C_SELECT), ("active", C_TAB)],
+                      foreground=[("disabled", C_MUTED)])
+            style.configure("Accent.TButton", background=C_SELECT, foreground=C_TEXT)
+            style.map("Accent.TButton", background=[("disabled", C_BG), ("active", C_BLUE)],
+                      foreground=[("disabled", C_MUTED)])
+            style.configure("Danger.TButton", background=C_CARD, foreground=C_RED)
+            style.configure("TEntry", fieldbackground=C_FIELD, foreground=C_TEXT, insertcolor=C_TEXT)
+            style.map("TEntry", fieldbackground=[("disabled", C_BG)])
+            style.configure("TCombobox", fieldbackground=C_FIELD, background=C_CARD, foreground=C_TEXT,
+                            arrowcolor=C_TEXT)
+            style.map("TCombobox", fieldbackground=[("readonly", C_FIELD), ("disabled", C_BG)],
+                      foreground=[("readonly", C_TEXT), ("disabled", C_MUTED)],
+                      selectbackground=[("readonly", C_FIELD)], selectforeground=[("readonly", C_TEXT)])
+            style.configure("Treeview", background=C_CARD, fieldbackground=C_CARD, foreground=C_TEXT,
+                            bordercolor=C_BORDER)
+            style.map("Treeview", background=[("selected", C_SELECT)], foreground=[("selected", C_TEXT)])
+            style.configure("Treeview.Heading", background=C_TAB, foreground=C_TEXT, bordercolor=C_BORDER)
+            style.map("Treeview.Heading", background=[("active", C_GRID)])
+            style.configure("TNotebook", background=C_BG, bordercolor=C_BORDER)
+            style.configure("TNotebook.Tab", background=C_TAB, foreground=C_TEXT, bordercolor=C_BORDER)
+            style.map("TNotebook.Tab", background=[("selected", C_BG)], foreground=[("selected", C_TEXT)])
+            style.configure("TCheckbutton", indicatorbackground=C_FIELD, indicatorforeground=C_TEXT)
+            style.map("TCheckbutton", background=[("active", C_BG)],
+                      indicatorbackground=[("selected", C_FIELD), ("active", C_FIELD)])
+            style.configure("TScrollbar", background=C_CARD, troughcolor=C_BG, bordercolor=C_BORDER,
+                            arrowcolor=C_TEXT)
+            style.map("TScrollbar", background=[("active", C_TAB)])
+            style.configure("TProgressbar", background=C_BLUE, troughcolor=C_CARD)
+            style.configure("TPanedwindow", background=C_BG)
+            style.configure("Sash", background=C_BORDER)
+        # Lista desplegable de los combobox (solo afecta a las que se abran después)
+        self.option_add("*TCombobox*Listbox.background", C_FIELD)
+        self.option_add("*TCombobox*Listbox.foreground", C_TEXT)
+        self.option_add("*TCombobox*Listbox.selectBackground", C_SELECT)
+        self.option_add("*TCombobox*Listbox.selectForeground", C_TEXT)
+
+    def apply_theme(self, name: str) -> None:
+        """Cambia el tema en caliente: paleta, estilos y colores de lo ya dibujado."""
+        if name == THEME:
+            return
+        mapping = set_palette(name)
+        self._setup_style()
+        stack: list[tk.Misc] = [self]
+        options = ("bg", "fg", "highlightbackground", "highlightcolor", "activebackground",
+                   "activeforeground", "selectbackground", "selectforeground", "insertbackground",
+                   "disabledforeground")
+        while stack:
+            widget = stack.pop()
+            stack.extend(widget.winfo_children())
+            if isinstance(widget, ttk.Widget) or widget is getattr(self, "log_text", None):
+                continue  # ttk: por estilos; el log ya es oscuro en ambos temas
+            if isinstance(widget, tk.Listbox):
+                widget.configure(bg=C_FIELD, fg=C_TEXT, selectbackground=C_SELECT, selectforeground=C_TEXT,
+                                 highlightbackground=C_BORDER, highlightcolor=C_BORDER2)
+                continue
+            for opt in options:
+                try:
+                    value = str(widget.cget(opt)).lower()
+                except tk.TclError:
+                    continue
+                if value in mapping:
+                    try:
+                        widget.configure(**{opt: mapping[value]})
+                    except tk.TclError:
+                        pass
+        for tree in list(_TREES):
+            try:
+                color_tree_tags(tree)
+            except tk.TclError:
+                _TREES.remove(tree)  # tabla de una ventana ya cerrada
+        if hasattr(self, "chart"):
+            self.chart.redraw()
+        self._results_stamp = None
+        try:
+            self._refresh_table()
+            self._render_detail()
+            self._render_cards()
+        except Exception:  # noqa: BLE001 - el redibujado completo llega en el siguiente ciclo
+            logger.debug("Redibujado tras el cambio de tema", exc_info=True)
 
     def _build_header(self) -> None:
         bar = tk.Frame(self, bg=C_HEADER, padx=16, pady=10)
@@ -1308,7 +1468,7 @@ class ControlCenter(tk.Tk):
         paned.add(right, weight=2)
         self.detail_title = ttk.Label(right, text="Seleccione un símbolo", font=F_SUB)
         self.detail_title.pack(fill="x")
-        box = tk.Frame(right, bg=C_CARD, highlightbackground="#d5dbe3", highlightthickness=1, padx=10, pady=8)
+        box = tk.Frame(right, bg=C_CARD, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
         box.pack(fill="x", pady=(6, 6))
         self.d_state = tk.Label(box, text="", bg=C_CARD, fg=C_TEXT, font=F_BOLD, anchor="w", justify="left",
                                 wraplength=440)
@@ -1347,7 +1507,7 @@ class ControlCenter(tk.Tk):
 
         evo_tab = ttk.Frame(sub, padding=4)
         sub.add(evo_tab, text="Evolución")
-        self.verdict = tk.Label(evo_tab, text="Sin resultados todavía.", bg="#e3e8ee", fg=C_TEXT, font=F_BOLD,
+        self.verdict = tk.Label(evo_tab, text="Sin resultados todavía.", bg=C_NEUTRAL, fg=C_TEXT, font=F_BOLD,
                                 anchor="w", justify="left", padx=8, pady=6, wraplength=440)
         self.verdict.pack(fill="x")
         evo_tab.bind("<Configure>", lambda e: self.verdict.configure(wraplength=max(200, e.width - 24)))
@@ -1779,13 +1939,13 @@ class ControlCenter(tk.Tk):
             if bp.stop_requested_at:
                 return ("Reiniciando…" if bp.restart else "Deteniendo…"), C_ORANGE, True
             label, color = PHASES.get(phase, ("Iniciando…", C_BLUE))
-            return label, color, True
+            return label, themed(color), True
         if status_is_fresh(st) and phase in ("operando", "sin_parametros", "detenido_perdida",
                                              "evolucionando", "pausado_rendimiento"):
             return "En marcha (fuera de la ventana)", C_GREEN, True
         if phase in ("descartado", "error"):
             label, color = PHASES[phase]
-            return label, color, False
+            return label, themed(color), False
         return "Detenido", C_GREY, False
 
     def _on_table_select(self, _event: Any = None) -> None:
@@ -1948,7 +2108,7 @@ class ControlCenter(tk.Tk):
                 text=(f"{'ACEPTADO' if ok else 'DESCARTADO'} · "
                       f"{str(evo.get('timestamp', '')).replace('T', ' ')} · "
                       f"{evo.get('validation', '1 corte')} · motor {evo.get('backend', '?')}\n{evo.get('reason', '')}"),
-                bg="#e3f4e8" if ok else "#fdebd3", fg=C_GREEN if ok else C_ORANGE)
+                bg=C_OK_BG if ok else C_WARN_BG, fg=C_GREEN if ok else C_ORANGE)
             for key, value in (evo.get("params") or {}).items():
                 self.params_tree.insert("", "end", values=(PARAM_LABELS.get(key, key), fmt(value, "{:g}")))
             is_m, oos_m = evo.get("in_sample") or {}, evo.get("out_of_sample") or {}
@@ -1978,7 +2138,7 @@ class ControlCenter(tk.Tk):
                 f"{fmt(w.get('pf_oos'))} / {w.get('trades_oos')}" for w in wins)) if wins else "")
         else:
             self.verdict.configure(text="Sin resultados todavía: se generan al iniciar el bot.",
-                                   bg="#e3e8ee", fg=C_TEXT)
+                                   bg=C_NEUTRAL, fg=C_TEXT)
             self.windows_label.configure(text="")
         try:
             lines = paths.history.read_text(encoding="utf-8").splitlines()[-100:]
@@ -3034,8 +3194,8 @@ class ControlCenter(tk.Tk):
             self.gdirty = True
             self._set_cfg_status("Hay cambios sin guardar.", C_ORANGE)
 
-    def _set_cfg_status(self, text: str, color: str = C_MUTED) -> None:
-        self.cfg_status.configure(text=text, fg=color)
+    def _set_cfg_status(self, text: str, color: str = "") -> None:
+        self.cfg_status.configure(text=text, fg=themed(color) or C_MUTED)
 
     def collect_global(self) -> dict[str, Any]:
         """Lee el formulario de la configuración general; ValueError si algo es inválido."""
@@ -3073,6 +3233,8 @@ class ControlCenter(tk.Tk):
             messagebox.showerror("Configuración inválida", str(exc), parent=self)
             return False
         self.gdirty = False
+        if data.get("theme", "claro") != THEME:
+            self.apply_theme(str(data.get("theme", "claro")))
         running = sum(1 for p in self.procs.values() if p.running)
         extra = f" Los {running} bots en marcha aplican los cambios." if running else ""
         self._set_cfg_status(f"Configuración general guardada.{extra}", C_GREEN)

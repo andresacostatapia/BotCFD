@@ -203,7 +203,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "tp_atr_mult": 2.0,
     "evolve_sl_tp": True,             # evolucionar también los multiplicadores SL/TP
     "strategy": "cruce_medias",       # cruce_medias | reversion_media | ruptura | retroceso | compresion | auto
-    "loop_seconds": 60,
+    "loop_seconds": 60,               # revisión completa (señales, filtros, gestión) cada N s
+    "status_refresh_seconds": 5,      # precio, posiciones y resultado en el Centro de control cada N s (0 = con la revisión)
     "heartbeat_seconds": 60,          # mensaje "En espera" cada N segundos (0 = desactivado)
     "deviation": 20,                  # desviación máxima en puntos
     "close_positions_on_error": False,
@@ -230,7 +231,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "max_correlated_positions": 1,    # posiciones a la vez dentro de un grupo correlacionado (misma dirección)
     "telegram_token": "",             # opcional: avisos por Telegram
     "telegram_chat_id": "",
-    "autostart_bots": False,          # el Centro de control inicia los perfiles activos al abrirse
+    "autostart_bots": False,
+    "theme": "claro",                 # apariencia del Centro de control: claro | oscuro          # el Centro de control inicia los perfiles activos al abrirse
     "lab_workers": 0,                 # procesos del laboratorio (0 = automático)
     # --- Explorador (scout.py): propone símbolos nuevos ---
     "scout_enabled": False,           # explorar automáticamente mientras el Centro de control está abierto
@@ -523,6 +525,11 @@ def validate_config(config: dict[str, Any]) -> list[str]:
         value = _num(key)
         if value is not None and value <= 0:
             errors.append(f"'{key}' debe ser > 0")
+    srs = config.get("status_refresh_seconds")
+    if isinstance(srs, bool) or not isinstance(srs, int) or not 0 <= srs <= 300:
+        errors.append("'status_refresh_seconds' debe ser un entero entre 0 y 300")
+    if config.get("theme") not in ("claro", "oscuro"):
+        errors.append("'theme' debe ser 'claro' u 'oscuro'")
     if config.get("news_impact") not in ("alto", "medio"):
         errors.append("'news_impact' debe ser 'alto' o 'medio'")
     for key in ("news_minutes_before", "news_minutes_after", "news_refresh_hours"):

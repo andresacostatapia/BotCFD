@@ -1337,6 +1337,7 @@ class TradingBot:
             self.notifier.send(f"Posición cerrada #{ticket}: resultado {txt}")
             self.registry.remove(ticket)
         if closed:
+            self._deals_time = 0.0  # el historial se relee en la próxima publicación del estado
             self.evaluate_performance()
 
     def evaluate_performance(self) -> None:
@@ -1429,11 +1430,36 @@ class TradingBot:
             if to_close is not None:
                 wait = max(1.0, min(wait, to_close + BAR_CLOSE_MARGIN_SECONDS))
             deadline = started + wait
+            refresh = float(self.config.get("status_refresh_seconds", 0) or 0)
+            last_publish = time.monotonic()
             while time.monotonic() < deadline:
                 if self.stop_requested():
                     logger.info("Parada solicitada desde el Centro de control.")
                     return
+                if refresh > 0 and time.monotonic() - last_publish >= refresh \
+                        and deadline - time.monotonic() > 1.0:
+                    self.refresh_live_data()
+                    self.publish_status()
+                    last_publish = time.monotonic()
                 time.sleep(min(1.0, max(0.05, deadline - time.monotonic())))
+
+    def refresh_live_data(self) -> None:
+        """
+        Actualización ligera entre revisiones (cada ``status_refresh_seconds``): precio,
+        posiciones y su resultado, para que el Centro de control los muestre al día. No
+        evalúa señales ni opera; eso solo lo hace ``step`` (cada ``loop_seconds`` y al cierre
+        de cada vela).
+        """
+        if not mt5c.is_connected():
+            return
+        try:
+            positions = mt5c.get_positions(self.config["symbol"], int(self.config["magic"]))
+            self.last_positions = positions
+            self.last_tick = mt5c.get_tick(self.config["symbol"]) or self.last_tick
+            if self.known_tickets is not None and {int(p.ticket) for p in positions} != self.known_tickets:
+                self._deals_time = 0.0  # se cerró o abrió algo: releer el historial
+        except Exception:  # noqa: BLE001 - informativo: nunca debe tumbar el bot
+            logger.debug("No se pudo refrescar precio/posiciones", exc_info=True)
 
     def stop_requested(self) -> bool:
         """True si existe el archivo de parada del perfil (lo crea el Centro de control)."""

@@ -70,7 +70,7 @@ y cada perfil se queda solo con lo suyo. Antes se copia todo a
 | **Laboratorio** | Elija símbolos (buscador o *Mis símbolos*), timeframes y estrategias → **Analizar**. Evalúa cada combinación con la misma evolución y validación que el bot, en paralelo, y las ordena por robustez. **Activar seleccionados** crea los perfiles (en simulación) |
 | **Explorador** | Elija **categorías del bróker** (Forex, Índices, Metales…), timeframes y estrategias. Revisa automáticamente cada N minutos (por defecto 60; botón **Explorar ahora**) y **propone** las combinaciones que superan una validación más exigente en varias exploraciones seguidas. **Activar seleccionadas** crea los perfiles en simulación; **Descartar** las oculta. Muestra también las que están *en observación* |
 | **Estadísticas** | Operaciones **reales** cerradas por los bots (7/30/90/365 días): curva de resultado acumulado y, por símbolo, operaciones, % de acierto, PF real vs. PF de validación, resultado y drawdown, con una valoración |
-| **Configuración general** | Lo común a todos los símbolos: *Riesgo*, *Horario y salidas*, *Cuenta, inicio y avisos*, *Noticias y correlación* y, plegadas, las opciones **avanzadas** (evolución, validación, ejecución, seguimiento). Probar conexión, **Iniciar con Windows**, **Probar Telegram** |
+| **Configuración general** | Lo común a todos los símbolos: *Riesgo*, *Horario y salidas*, *Cuenta, inicio y avisos*, *Actualización y apariencia*, *Noticias y correlación* y, plegadas, las opciones **avanzadas** (evolución, validación, ejecución, seguimiento). Probar conexión, **Iniciar con Windows**, **Probar Telegram** |
 
 * **Buscador de símbolos:** todos los símbolos del bróker con descripción,
   categoría, spread actual y lote mínimo; búsqueda en inglés o español (`oro`,
@@ -91,6 +91,25 @@ y cada perfil se queda solo con lo suyo. Antes se copia todo a
   ligados y qué compras/ventas bloquearía ahora con las posiciones abiertas); y el
   **estado interno de cada bot en marcha** (origen de los parámetros, próxima
   búsqueda, revisión con velas nuevas, noticias y señales bloqueadas con su motivo).
+* **Frecuencia de actualización** (Configuración general → *Actualización y apariencia*):
+
+  | Qué | Cada cuánto | Opción |
+  |---|---|---|
+  | Precio, posiciones, resultado abierto y cuenta en la ventana | 5 s | `status_refresh_seconds` |
+  | Revisión completa del bot (señales, spread, noticias, break-even/trailing) | 60 s y justo tras cada cierre de vela | `loop_seconds` |
+  | Lectura de los archivos de estado por la ventana | 1,5 s | — |
+  | Historial de operaciones cerradas (columna Result., tarjetas) | al cerrarse una posición y cada 5 min | — |
+  | Calendario de noticias | 6 h | `news_refresh_hours` |
+  | Correlaciones entre símbolos | 6 h | — |
+  | Revisión de los parámetros con velas nuevas / re-evolución | 24 h / 168 h | `health_check_hours` / `reevolve_hours` |
+  | Explorador | 60 min | `scout_interval_minutes` |
+  | Estadísticas | al pulsar *Actualizar desde MT5* | — |
+
+  Las señales solo cambian al cerrar una vela, así que revisar el mercado más a
+  menudo no da más operaciones; sirve para el spread pendiente y el trailing.
+* **Modo oscuro:** *Tema de la ventana* = `oscuro`. En Windows el tema claro usa el
+  aspecto nativo; el oscuro usa el tema `clam`, el único que permite recolorear
+  botones, campos y tablas. El log es oscuro en ambos.
 * **Valores negativos en rojo:** resultado de hoy y de las posiciones, filas de la
   tabla y de *Estadísticas* con resultado negativo (las tablas colorean la fila
   entera), beneficio neto negativo en *Evolución*, tramos de la curva con acumulado
@@ -401,6 +420,8 @@ Todas las claves y sus valores por defecto: `risk_config.example.json`.
 | `min_trades_per_week`, `stability_check` | 2, true | Preferencia de frecuencia; rechazo de parámetros frágiles |
 | `telegram_token`, `telegram_chat_id` | "" | Avisos por Telegram (opcional) |
 | `autostart_bots`, `lab_workers` | false, 0 | Autoarranque de activos; procesos del laboratorio (0 = auto) |
+| `theme` | claro | Tema del Centro de control: `claro` u `oscuro` (se aplica al guardar, sin cerrar la ventana) |
+| `status_refresh_seconds`, `loop_seconds` | 5, 60 | Precio/posiciones/resultado en la ventana cada N s; revisión completa del bot cada N s |
 | **Explorador** | | |
 | `scout_enabled`, `scout_interval_minutes` | false, 60 | Explorar automáticamente y cada cuánto |
 | `scout_categories`, `scout_timeframes`, `scout_strategies` | [], [M15, H1], todas | Qué explorar |
@@ -466,7 +487,7 @@ configuración / símbolo / cuenta no DEMO · `3` conexión MT5 · `4` validaci�
    (para eso está *Cerrar posiciones de los bots…*).
 7. **Con `daily_loss_scope = bots`, el riesgo de sus operaciones manuales no lo
    controla el bot** (use `cuenta` si quiere que cuenten).
-8. **Probado en Linux con un MetaTrader5 simulado** (201 tests y la ventana
+8. **Probado en Linux con un MetaTrader5 simulado** (204 tests y la ventana
    recorrida en Xvfb). En Windows con MT5 real falta la prueba del usuario; los
    lanzadores `.bat`/`.ps1` solo se han revisado de forma estática.
 
