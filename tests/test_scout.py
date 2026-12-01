@@ -141,3 +141,9 @@ def test_select_universe_skips_symbols_that_fail() -> None:
 
     chosen, skipped = scout.select_universe(symbols, ["Crypto"], 5, 0.2, cost)
     assert chosen == ["ETHUSD"] and "BTCUSD" in skipped[0]
+
+
+def test_skip_counts_groups_reasons() -> None:
+    counts = scout.skip_counts(["A: spread demasiado alto (40% del ATR)", "B: spread demasiado alto (20% del ATR)",
+                                "C: sin datos", "D H1: datos insuficientes (100 velas)", "E: no existe en el bróker"])
+    assert counts == {"spread alto": 2, "sin datos suficientes": 2, "no disponible": 1}

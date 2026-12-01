@@ -108,6 +108,23 @@ def select_universe(symbols: list[dict[str, Any]], categories: list[str], max_sy
     return [name for _r, name in ranked[:max_symbols]], skipped
 
 
+def skip_counts(reasons: list[str]) -> dict[str, int]:
+    """Cuenta los símbolos omitidos por tipo de motivo (para el resumen del Centro de control)."""
+    counts: dict[str, int] = {}
+    for r in reasons:
+        text = r.split(": ", 1)[-1]
+        if text.startswith("spread demasiado alto"):
+            kind = "spread alto"
+        elif text.startswith(("sin datos", "datos insuficientes")):
+            kind = "sin datos suficientes"
+        elif text.startswith("no existe"):
+            kind = "no disponible"
+        else:
+            kind = "error al leer datos"
+        counts[kind] = counts.get(kind, 0) + 1
+    return counts
+
+
 def apply_frequency_rule(results: list[dict[str, Any]], min_per_week: float) -> int:
     """
     Marca como no aceptadas las combinaciones que operan menos de ``min_per_week``
@@ -245,6 +262,7 @@ def scan_once(config: dict[str, Any], base_dir: Path = BASE_DIR,
     accepted = sum(1 for r in results if r.get("accepted"))
     summary = {"time": now, "symbols": len(universe), "combinations": len(results), "accepted": accepted,
                "new_proposals": len(new), "skipped": skipped[:50] + problems[:50],
+               "skipped_counts": skip_counts(skipped + problems),
                "seconds": round(time.monotonic() - started, 1)}
     state["last_summary"] = summary
     state["history"] = ([summary] + list(state.get("history") or []))[:50]

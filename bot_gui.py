@@ -3502,6 +3502,10 @@ class ControlCenter(tk.Tk):
                          f"{summ.get('symbols')} símbolos, {summ.get('combinations')} combinaciones, "
                          f"{summ.get('accepted')} aceptadas, {summ.get('new_proposals')} propuestas nuevas "
                          f"({summ.get('seconds')} s).")
+            counts = summ.get("skipped_counts") or {}
+            if counts:
+                parts.append("Omitidos: " + ", ".join(f"{n} por {k}" for k, n in
+                                                      sorted(counts.items(), key=lambda kv: -kv[1])) + ".")
         if state.get("running") and state.get("next_scan"):
             parts.append(f"Próxima: {str(state['next_scan']).replace('T', ' ')[:16]}.")
         if dismissed:
