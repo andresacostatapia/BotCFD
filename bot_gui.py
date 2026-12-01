@@ -1072,10 +1072,6 @@ class ProfileDialog(tk.Toplevel):
         if clash:
             self.status.configure(text=f"El magic {data['magic']} ya lo usa '{clash[0]}'.", fg=C_RED)
             return
-        if not data["simulation"] and not messagebox.askyesno(
-                "Envío de órdenes", f"'{self.name}' enviará órdenes REALES a la cuenta.\n¿Continuar?",
-                parent=self, icon="warning"):
-            return
         try:
             save_profile(data, self.path)
         except (ValueError, OSError) as exc:
@@ -1812,21 +1808,13 @@ class ControlCenter(tk.Tk):
             return "break"
         return None
 
-    def toggle_profile_key(self, name: str, key: str, confirm: bool = True) -> None:
-        """Cambia 'enabled' o 'simulation' de un perfil (pide confirmación para operar en REAL)."""
+    def toggle_profile_key(self, name: str, key: str) -> None:
+        """Cambia 'enabled' o 'simulation' de un perfil (sin confirmación; avisa con un mensaje)."""
         cfg = profile_config(name)
         if cfg is None:
             messagebox.showerror("Perfil inválido", f"Revise la configuración de '{name}' (Editar…).", parent=self)
             return
         new = not bool(cfg.get(key, True))
-        if key == "simulation" and not new and confirm:
-            running = name in self.procs and self.procs[name].running
-            if not messagebox.askyesno(
-                    "Activar envío de órdenes",
-                    f"{cfg['symbol']} {cfg['timeframe']} pasará a modo REAL: enviará órdenes a la cuenta"
-                    f"{' (el bot en marcha lo aplica al instante)' if running else ''}.\n\n¿Continuar?",
-                    parent=self, icon="warning"):
-                return
         own = {k: cfg[k] for k in PROFILE_KEYS}
         own[key] = new
         try:
@@ -1834,6 +1822,13 @@ class ControlCenter(tk.Tk):
         except (ValueError, OSError) as exc:
             messagebox.showerror("No se pudo guardar", str(exc), parent=self)
             return
+        if key == "simulation":
+            running = name in self.procs and self.procs[name].running
+            Toast(self, f"{cfg['symbol']} {cfg['timeframe']}: "
+                        + ("SIMULACIÓN" if new else "modo REAL"),
+                  ("no envía órdenes" if new else "envía órdenes a la cuenta")
+                  + (" (el bot en marcha lo aplica al instante)" if running else ""),
+                  C_BLUE if new else C_RED, 6)
         self._refresh_table()
 
     def select_profile(self, name: str) -> None:
