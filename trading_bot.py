@@ -677,6 +677,77 @@ class TradingBot:
                     "en %.0f h.", saved.get("timestamp", "?"), age_h, self.params, hours - age_h)
         return True
 
+    def _last_accepted(self) -> dict[str, Any] | None:
+        """
+        Últimos parámetros ACEPTADOS de este perfil: los del archivo de evolución o, si una
+        búsqueda posterior los sobrescribió con un descarte, los del historial
+        (logs/evolution_history_<perfil>.jsonl).
+        """
+        saved = read_json(self.paths.evolved) or {}
+        if saved.get("accepted") and saved.get("params"):
+            return saved
+        try:
+            lines = self.paths.history.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return None
+        for line in reversed(lines):
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if rec.get("accepted") and rec.get("params"):
+                return {"accepted": True, "params": rec["params"], "strategy": rec.get("strategy"),
+                        "symbol": rec.get("symbol"), "timeframe": rec.get("timeframe"),
+                        "timestamp": rec.get("timestamp"), "reason": rec.get("reason", ""),
+                        "in_sample": {"profit_factor": rec.get("pf_is"), "trades": rec.get("trades_is")},
+                        "out_of_sample": {"profit_factor": rec.get("pf_oos"), "trades": rec.get("trades_oos")},
+                        "from_history": True}
+        return None
+
+    def load_champion(self) -> bool:
+        """
+        Al arrancar sin poder reutilizar (p. ej. cambió la configuración de la búsqueda),
+        carga los últimos parámetros aceptados como *campeón*: la búsqueda nueva solo los
+        sustituye si supera la validación; si la descarta, se conservan mientras sigan
+        sanos con las velas posteriores a su adopción (ver ``champion_status``).
+        """
+        from strategy_evolver import strategy_of
+
+        saved = self._last_accepted()
+        if not saved:
+            return False
+        cfg = self.config
+        if saved.get("symbol") not in (None, cfg["symbol"]) or saved.get("timeframe") not in (None, cfg["timeframe"]):
+            return False
+        try:
+            strategy = strategy_of(saved["params"])
+        except Exception:  # noqa: BLE001 - parámetros ilegibles
+            return False
+        if cfg.get("strategy") not in (AUTO_STRATEGY, strategy):
+            return False
+        adopted = float(saved.get("adopted_at_epoch") or saved.get("evolved_at_epoch") or 0.0)
+        if not adopted:
+            try:
+                adopted = datetime.fromisoformat(str(saved.get("timestamp"))).timestamp()
+            except (TypeError, ValueError):
+                return False
+        hours = int(cfg.get("reevolve_hours", 0) or 0) or 168
+        age_h = (time.time() - adopted) / 3600
+        if age_h > CHAMPION_MAX_AGE_FACTOR * hours:
+            return False
+        since = int(saved.get("params_since_ts") or 0)
+        if not since:  # hora del servidor estimada: ahora (servidor) menos el tiempo transcurrido
+            server_now = mt5c.get_server_time(cfg["symbol"]) or int(time.time())
+            since = int(server_now - (time.time() - adopted))
+        self.params = saved["params"]
+        self.evolution = saved
+        self.params_since_ts = since
+        self.params_adopted_at = adopted
+        logger.info("Parámetros aceptados anteriores (%s, hace %.0f h) cargados como referencia: si la "
+                    "búsqueda nueva no supera la validación se conservarán mientras sigan funcionando.",
+                    saved.get("timestamp", "?"), age_h)
+        return True
+
     def next_evolution_ts(self) -> float | None:
         """Hora (reloj del PC) de la próxima evolución prevista, o None si no hay."""
         if self.params is None or self.paused_reason:
@@ -1438,6 +1509,8 @@ class TradingBot:
             reason = "reintento" if self.params is None else "pausado por rendimiento"
             if self.paused_reason:
                 self.params = None  # el campeón pausado no se conserva
+            else:
+                self.load_champion()  # los últimos aceptados compiten con la búsqueda nueva
             logger.info("Nueva búsqueda de parámetros (%s)…", reason)
         else:
             reason = "periódica"
@@ -1673,7 +1746,10 @@ def main(argv: list[str] | None = None) -> int:
 
         # 4-5) Evolución + validación walk-forward
         status.write("evolucionando", "buscando y validando parámetros")
-        if not ((not args.force_evolve and bot.try_reuse_evolution()) or bot.evolve()):
+        reused = not args.force_evolve and bot.try_reuse_evolution()
+        if not reused:
+            bot.load_champion()
+        if not (reused or bot.evolve()):
             reason = (bot.evolution or {}).get("reason", "sin datos")
             retry = int(bot.config.get("retry_evolve_hours", 0) or 0)
             if retry <= 0:

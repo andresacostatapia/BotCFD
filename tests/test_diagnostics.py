@@ -90,3 +90,18 @@ def test_free_symbol_and_no_positions(fake: FakeMT5, tmp_path) -> None:
     assert any(level == "ok" and "puede operar ahora; próxima pausa" in t for level, t in news)
     corr = _lines(report, "Correlación entre sus símbolos")
     assert any("no hay posiciones abiertas" in t for _l, t in corr)
+
+
+def test_discard_summary_and_reason() -> None:
+    assert diagnostics.discard_category("parámetros frágiles: con valores vecinos") == \
+        "parámetros frágiles (vecinos pierden)"
+    assert diagnostics.discard_category("PF out-of-sample 0.8 < mínimo 1.00") == "PF de validación bajo"
+    assert diagnostics.discard_category("solo 1 de 3 ventanas de validación con PF >= 1") == \
+        "pocas ventanas de validación positivas"
+    live = _profile("principal", "EURUSD", 1, status={"phase": "sin_parametros"})
+    live["evolved"] = {"accepted": False, "reason": "PF out-of-sample 0.700 < mínimo 1.00"}
+    other = _profile("gbpusd", "GBPUSD", 2, live=False)
+    other["evolved"] = {"accepted": True}
+    lines = diagnostics.check_bots([live, other])["lines"]
+    assert lines[0][0] == "warn" and "1 de 2 símbolos" in lines[0][1] and "PF de validación bajo (1)" in lines[0][1]
+    assert any("Motivo del descarte: PF out-of-sample" in t for _l, t in lines)

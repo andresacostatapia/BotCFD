@@ -313,6 +313,12 @@ la cuenta no es DEMO con `require_demo`) → inicia el día → obtiene parámet
   `reevolve_hours`. Arranca al instante y evita "reiniciar hasta que salga
   aceptado", que sería otra forma de sobreajuste. *Reiniciar (re-evoluciona)* en el
   Centro de control fuerza una búsqueda nueva (`--force-evolve`).
+* Si no (p. ej. cambió la configuración de la búsqueda), carga los **últimos
+  parámetros aceptados** del símbolo (del archivo de evolución o, si un descarte lo
+  sobrescribió, del historial) como *campeón*, siempre que sean del mismo símbolo,
+  timeframe y estrategia y tengan menos de 4 × `reevolve_hours`. La búsqueda nueva
+  solo los sustituye si supera la validación; si no, se conservan mientras sigan
+  sanos con las velas posteriores a su adopción. Lo mismo en los reintentos.
 * Si no, **evoluciona y valida**. Si la validación descarta, el bot **sigue en
   marcha sin operar** y vuelve a buscar cada `retry_evolve_hours` (6 h). Con
   `retry_evolve_hours` = 0 termina con código 4, como antes.
@@ -521,7 +527,7 @@ configuración / símbolo / cuenta no DEMO · `3` conexión MT5 · `4` validaci�
    (para eso está *Cerrar posiciones de los bots…*).
 7. **Con `daily_loss_scope = bots`, el riesgo de sus operaciones manuales no lo
    controla el bot** (use `cuenta` si quiere que cuenten).
-8. **Probado en Linux con un MetaTrader5 simulado** (215 tests y la ventana
+8. **Probado en Linux con un MetaTrader5 simulado** (218 tests y la ventana
    recorrida en Xvfb). En Windows con MT5 real falta la prueba del usuario; los
    lanzadores `.bat`/`.ps1` solo se han revisado de forma estática.
 

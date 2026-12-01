@@ -161,8 +161,32 @@ def check_correlation(mt5c: Any, gcfg: dict[str, Any], profiles: list[dict[str, 
     return sec
 
 
+def discard_category(reason: str) -> str:
+    """Agrupa el motivo de un descarte en una categoría corta (para el resumen)."""
+    text = (reason or "").lower()
+    for key, label in (("frágiles", "parámetros frágiles (vecinos pierden)"),
+                       ("ventanas de validación", "pocas ventanas de validación positivas"),
+                       ("pocas operaciones out-of-sample", "pocas operaciones en validación"),
+                       ("pocas operaciones in-sample", "pocas operaciones en entrenamiento"),
+                       ("pf out-of-sample", "PF de validación bajo"),
+                       ("pf in-sample", "PF de entrenamiento bajo"),
+                       ("datos insuficientes", "datos insuficientes")):
+        if key in text:
+            return label
+    return "otro"
+
+
 def check_bots(profiles: list[dict[str, Any]]) -> dict[str, Any]:
     sec = _section("Estado interno de cada bot")
+    discarded = [p for p in profiles if (p.get("evolved") or {}) and not (p.get("evolved") or {}).get("accepted")]
+    if discarded:
+        counts: dict[str, int] = {}
+        for p in discarded:
+            cat = discard_category(str(p["evolved"].get("reason", "")))
+            counts[cat] = counts.get(cat, 0) + 1
+        _add(sec, "warn", f"{len(discarded)} de {len(profiles)} símbolos activos con la última búsqueda "
+                          "descartada. Motivos: " + ", ".join(f"{k} ({v})" for k, v in
+                                                              sorted(counts.items(), key=lambda kv: -kv[1])))
     for prof in profiles:
         cfg, st, evo = prof["cfg"], prof.get("status") or {}, prof.get("evolved") or {}
         head = f"{prof['name']} ({cfg['symbol']} {cfg['timeframe']} · {cfg.get('strategy')})"
@@ -177,6 +201,8 @@ def check_bots(profiles: list[dict[str, Any]]) -> dict[str, Any]:
                          + (f" · {'SIMULACIÓN' if st.get('dry_run') else 'ÓRDENES REALES'}"))
         if st.get("params_source"):
             _add(sec, "info", f"    Parámetros: {st['params_source']}")
+        if phase == "sin_parametros" and evo.get("reason"):
+            _add(sec, "warn", f"    Motivo del descarte: {evo['reason']}")
         if cfg.get("strategy") == "auto" and st.get("strategy"):
             _add(sec, "info", f"    Estrategia automática: opera {st['strategy']}")
         if st.get("next_evolution"):
@@ -248,4 +274,4 @@ def report_text(report: list[dict[str, Any]]) -> str:
     return "\n".join(out)
 
 
-__all__ = ["build_report", "report_text", "check_account", "check_news", "check_correlation", "check_bots"]
+__all__ = ["discard_category", "build_report", "report_text", "check_account", "check_news", "check_correlation", "check_bots"]

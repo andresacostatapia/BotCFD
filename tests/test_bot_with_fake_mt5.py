@@ -857,3 +857,54 @@ def test_adaptive_risk_reduces_lot(fake, config_file, monkeypatch) -> None:
                         lambda magic, days=7, limit=50: [{"profit": 3.0}, {"profit": -10.0}])
     bot.update_adaptive_risk()
     assert bot.loss_streak == 0 and bot.risk.risk_multiplier == 1.0
+
+
+def test_champion_from_history_survives_failed_startup_search(fake, config_file, monkeypatch) -> None:
+    import json
+    import time as _t
+    from datetime import datetime as _dt, timedelta as _td
+
+    bot = _fresh_bot(config_file)
+    # el archivo de evolución quedó sobrescrito por un descarte; el historial guarda el aceptado
+    bot_common.write_json_atomic(bot.paths.evolved, _rejected_result())
+    bot.paths.history.parent.mkdir(parents=True, exist_ok=True)
+    when = (_dt.now() - _td(hours=30)).isoformat(timespec="seconds")
+    bot.paths.history.write_text("\n".join(json.dumps(r) for r in (
+        {"timestamp": when, "symbol": "EURUSD", "timeframe": "H1", "strategy": "cruce_medias",
+         "accepted": True, "params": PARAMS, "pf_is": 1.5, "pf_oos": 1.3, "trades_oos": 20},
+        {"timestamp": _dt.now().isoformat(timespec="seconds"), "symbol": "EURUSD", "timeframe": "H1",
+         "accepted": False, "params": PARAMS, "reason": "PF bajo"},
+    )) + "\n", encoding="utf-8")
+    assert bot.load_champion() is True
+    assert bot.params == PARAMS and bot.evolution["from_history"]
+    assert abs((_t.time() - bot.params_adopted_at) / 3600 - 30) < 0.1 and bot.params_since_ts > 0
+    # la búsqueda nueva falla, pero los anteriores siguen sanos: se conservan
+    monkeypatch.setattr(bot, "_run_evolution", lambda df: _rejected_result())
+    monkeypatch.setattr(bot, "compute_health", lambda df=None: {"pf": 1.2, "trades": 8})
+    assert bot.evolve("inicio") is True and bot.params == PARAMS
+    assert bot_common.read_json(bot.paths.evolved)["accepted"]
+
+
+def test_champion_not_loaded_when_incompatible_or_old(fake, config_file) -> None:
+    import json
+    from datetime import datetime as _dt, timedelta as _td
+
+    bot = _fresh_bot(config_file)
+    bot.paths.history.parent.mkdir(parents=True, exist_ok=True)
+
+    def history(hours_ago: float, **extra) -> None:
+        rec = {"timestamp": (_dt.now() - _td(hours=hours_ago)).isoformat(timespec="seconds"),
+               "symbol": "EURUSD", "timeframe": "H1", "accepted": True, "params": PARAMS, **extra}
+        bot.paths.history.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+
+    assert bot.load_champion() is False                      # sin historial
+    history(10, timeframe="M5")
+    assert bot.load_champion() is False                      # otro timeframe
+    history(10)
+    bot.config["strategy"] = "ruptura"
+    assert bot.load_champion() is False                      # otra estrategia
+    bot.config["strategy"] = "auto"
+    assert bot.load_champion() is True                       # 'auto' acepta cualquiera
+    bot.params = None
+    history(5 * 168)
+    assert bot.load_champion() is False                      # demasiado antiguos (> 4 x 168 h)
