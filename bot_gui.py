@@ -257,6 +257,20 @@ BASIC_GROUPS: list[tuple[str, list[Field]]] = [
         Field("max_correlated_positions", "Máx. posiciones correlacionadas", "int",
               "Posiciones a la vez dentro de un grupo correlacionado en la misma dirección. 1 = solo una"),
     ]),
+    ("Riesgo adaptativo y copias", [
+        Field("adaptive_risk", "Reducir riesgo tras pérdidas seguidas", "bool",
+              "Tras una racha de pérdidas REALES de un símbolo, ese símbolo arriesga menos por operación. "
+              "Una operación ganadora devuelve el riesgo normal"),
+        Field("adaptive_risk_after", "A partir de N pérdidas seguidas", "int", "2 = desde la segunda pérdida seguida"),
+        Field("adaptive_risk_factor", "Multiplicar el riesgo por", "float",
+              "Por cada pérdida desde ahí: 0.5 = la mitad (2 pérdidas -> 50 %, 3 -> 25 %…)"),
+        Field("adaptive_risk_min", "Riesgo mínimo (fracción)", "float",
+              "Nunca por debajo de esta fracción del riesgo normal (0.25 = 25 %). Si el lote mínimo del "
+              "bróker supera ese riesgo, la operación no se abre"),
+        Field("auto_backup", "Copia de seguridad diaria automática", "bool",
+              "Al abrir el Centro de control, una copia al día en la carpeta 'backups'"),
+        Field("backups_keep", "Copias automáticas a conservar", "int", "Las manuales no se borran nunca"),
+    ]),
 ]
 ADVANCED_GROUPS: list[tuple[str, list[Field]]] = [
     ("Evolución", [
@@ -277,6 +291,11 @@ ADVANCED_GROUPS: list[tuple[str, list[Field]]] = [
         Field("min_trades", "Mín. operaciones (entreno)", "int", "Menos operaciones penaliza y descarta"),
         Field("min_trades_oos", "Mín. operaciones (validación)", "int", "Mínimo de operaciones de validación"),
         Field("fitness_folds", "Tramos de fitness", "int", "Puntúa por el peor tramo del entrenamiento (1 = desactivado)"),
+        Field("optimize_drawdown", "Optimizar también el drawdown", "bool",
+              "Además del Profit Factor, penaliza las combinaciones con rachas de pérdidas largas"),
+        Field("max_dd_losses", "Drawdown tolerado (pérdidas medias)", "float",
+              "Drawdown máximo sin penalización, medido en pérdidas medias (~ veces el riesgo por operación). "
+              "Por encima, el fitness baja con el cuadrado del exceso"),
         Field("stability_check", "Rechazar parámetros frágiles", "bool",
               "Prueba valores vecinos (±10%) de los parámetros elegidos: si con ellos se pierde "
               "dinero, era un pico de suerte y se descarta"),
@@ -850,6 +869,307 @@ class SymbolBrowser(tk.Toplevel):
         self.destroy()
 
 
+class ChartWindow(tk.Toplevel):
+    """
+    Gráfico de velas de un símbolo con las líneas de su estrategia, las operaciones que
+    habría hecho el backtest con los parámetros actuales y las operaciones REALES del bot.
+    Rueda del ratón = zoom; arrastrar = desplazar; pasar el ratón = datos de la vela.
+    """
+
+    PAD_L, PAD_R, PAD_T, PAD_B = 10, 78, 28, 26
+    MIN_VISIBLE = 30
+
+    def __init__(self, master: ControlCenter, profile: str) -> None:
+        super().__init__(master)
+        self.app = master
+        self.profile = profile
+        self.data: dict[str, Any] | None = None
+        self.first = 0
+        self.count = 150
+        self._drag_x: int | None = None
+        self._hover: int | None = None
+        cfg = profile_config(profile) or {}
+        self.title(f"Gráfico · {cfg.get('symbol', profile)} {cfg.get('timeframe', '')}")
+        self.geometry("1180x680")
+        self.configure(bg=C_BG)
+        top = ttk.Frame(self, padding=(10, 8, 10, 4))
+        top.pack(fill="x")
+        self.title_lbl = ttk.Label(top, text=f"{cfg.get('symbol', profile)} {cfg.get('timeframe', '')}",
+                                   font=F_SUB)
+        self.title_lbl.pack(side="left")
+        ttk.Label(top, text="Velas:").pack(side="left", padx=(18, 4))
+        self.bars = tk.StringVar(value="500")
+        box = ttk.Combobox(top, textvariable=self.bars, values=("200", "500", "1000", "2000"),
+                           state="readonly", width=6)
+        box.pack(side="left")
+        box.bind("<<ComboboxSelected>>", lambda _e: self.load())
+        self.show_lines = tk.BooleanVar(value=True)
+        self.show_bt = tk.BooleanVar(value=True)
+        self.show_real = tk.BooleanVar(value=True)
+        for text, var in (("Indicadores", self.show_lines), ("Backtest", self.show_bt),
+                          ("Operaciones reales", self.show_real)):
+            ttk.Checkbutton(top, text=text, variable=var, command=self.redraw).pack(side="left", padx=(12, 0))
+        ttk.Button(top, text="Actualizar", command=self.load).pack(side="right")
+        self.summary = ttk.Label(self, text="", style="Muted.TLabel", padding=(10, 0))
+        self.summary.pack(fill="x")
+        self.canvas = tk.Canvas(self, bg=C_CARD, highlightthickness=1, highlightbackground=C_BORDER)
+        self.canvas.pack(fill="both", expand=True, padx=10, pady=(4, 0))
+        self.scroll = ttk.Scrollbar(self, orient="horizontal", command=self._on_scroll)
+        self.scroll.pack(fill="x", padx=10)
+        self.info = ttk.Label(self, text="Cargando velas de MetaTrader 5…", padding=(10, 4, 10, 8))
+        self.info.pack(fill="x")
+        self.canvas.bind("<Configure>", lambda _e: self.redraw())
+        self.canvas.bind("<MouseWheel>", self._on_wheel)
+        self.canvas.bind("<Button-4>", lambda e: self._zoom(1 / 1.25, e.x))
+        self.canvas.bind("<Button-5>", lambda e: self._zoom(1.25, e.x))
+        self.canvas.bind("<ButtonPress-1>", lambda e: setattr(self, "_drag_x", e.x))
+        self.canvas.bind("<B1-Motion>", self._on_drag)
+        self.canvas.bind("<Motion>", self._on_motion)
+        self.canvas.bind("<Leave>", lambda _e: self._set_hover(None))
+        self.load()
+
+    # ---------------------------------------------------------------- datos
+    def load(self) -> None:
+        cfg = profile_config(self.profile)
+        if cfg is None:
+            self.info.configure(text="Configuración del símbolo no válida.")
+            return
+        evolved = read_json(profile_paths(config_path_for(self.profile)).evolved) or {}
+        bars = int(self.bars.get())
+        self.info.configure(text="Cargando velas de MetaTrader 5…")
+        g = self.app._gcfg()
+
+        def task(mt5c: Any) -> dict[str, Any]:
+            import chart_data
+
+            return chart_data.load_chart_data(mt5c, cfg, evolved, bars)
+
+        def done(res: dict[str, Any]) -> None:
+            if not self.winfo_exists():
+                return
+            if not res.get("ok"):
+                self.info.configure(text=f"No se pudo cargar: {res.get('error')}")
+                return
+            self.set_data(res)
+
+        self.app.run_mt5(bool(g.get("require_demo")), g.get("terminal_path") or None, task, done)
+
+    def set_data(self, data: dict[str, Any]) -> None:
+        self.data = data
+        n = len(data["times"])
+        self.count = min(max(self.MIN_VISIBLE, 150), n)
+        self.first = max(0, n - self.count)
+        summ = data.get("summary") or {}
+        parts = []
+        if data.get("strategy"):
+            parts.append(f"Estrategia: {STRATEGY_NAMES.get(data['strategy'], data['strategy'])}"
+                         + ("" if data.get("params_accepted") else " (parámetros DESCARTADOS)"))
+        if summ:
+            parts.append(f"Backtest en estas velas: {summ.get('trades')} operaciones · PF "
+                         f"{fmt(summ.get('profit_factor'))} · acierto {fmt(summ.get('win_rate'), '{:.0%}')} · "
+                         f"drawdown {fmt(summ.get('dd_losses'), '{:.1f}')} pérdidas medias")
+        parts.append(f"Operaciones reales: {len(data.get('real') or [])}")
+        self.summary.configure(text="   ·   ".join(parts))
+        self.info.configure(text="Rueda del ratón: zoom · arrastrar: desplazar · pase el ratón por una vela "
+                                 "para ver sus datos. Triángulos huecos = backtest; rellenos = reales.")
+        self.redraw()
+
+    # ------------------------------------------------------------ navegación
+    def _n(self) -> int:
+        return len(self.data["times"]) if self.data else 0
+
+    def _clamp(self) -> None:
+        n = self._n()
+        self.count = int(min(max(self.MIN_VISIBLE, self.count), max(n, 1)))
+        self.first = int(min(max(0, self.first), max(0, n - self.count)))
+
+    def _on_scroll(self, *args: Any) -> None:
+        n = self._n()
+        if not n:
+            return
+        if args[0] == "moveto":
+            self.first = int(float(args[1]) * n)
+        elif args[0] == "scroll":
+            step = self.count if args[2] == "pages" else max(1, self.count // 10)
+            self.first += int(args[1]) * step
+        self._clamp()
+        self.redraw()
+
+    def _on_wheel(self, event: Any) -> None:
+        self._zoom(1 / 1.25 if event.delta > 0 else 1.25, event.x)
+
+    def _zoom(self, factor: float, x: int) -> None:
+        if not self.data:
+            return
+        anchor = self._index_at(x)
+        old = self.count
+        self.count = int(round(self.count * factor))
+        self._clamp()
+        if anchor is not None and old:
+            ratio = (anchor - self.first) / old
+            self.first = int(round(anchor - ratio * self.count))
+        self._clamp()
+        self.redraw()
+
+    def _on_drag(self, event: Any) -> None:
+        if self._drag_x is None or not self.data:
+            return
+        width = max(1, self.canvas.winfo_width() - self.PAD_L - self.PAD_R)
+        shift = int(round((self._drag_x - event.x) / width * self.count))
+        if shift:
+            self.first += shift
+            self._drag_x = event.x
+            self._clamp()
+            self.redraw()
+
+    def _index_at(self, x: int) -> int | None:
+        if not self.data:
+            return None
+        width = max(1, self.canvas.winfo_width() - self.PAD_L - self.PAD_R)
+        rel = (x - self.PAD_L) / width
+        if not 0 <= rel < 1:
+            return None
+        return min(self._n() - 1, self.first + int(rel * self.count))
+
+    def _on_motion(self, event: Any) -> None:
+        self._set_hover(self._index_at(event.x))
+
+    def _set_hover(self, idx: int | None) -> None:
+        if idx == self._hover:
+            return
+        self._hover = idx
+        self.redraw()
+        if idx is None or not self.data:
+            return
+        d = self.data
+        text = (f"{d['times'][idx]} · O {fmt_price(d['open'][idx])}  H {fmt_price(d['high'][idx])}  "
+                f"L {fmt_price(d['low'][idx])}  C {fmt_price(d['close'][idx])}")
+        for kind, trades in (("Backtest", d.get("backtest") or []), ("Real", d.get("real") or [])):
+            for t in trades:
+                if idx in (t.get("entry_idx"), t.get("exit_idx")):
+                    side = "COMPRA" if t["side"] == 1 else "VENTA"
+                    what = "entrada" if idx == t.get("entry_idx") else "salida"
+                    extra = f" ({t['reason']})" if t.get("reason") and what == "salida" else ""
+                    text += (f"   |   {kind}: {what} de {side} · {fmt_price(t['entry'])} -> "
+                             f"{fmt_price(t['exit'])} · resultado {t['pnl']:+.5g}{extra}")
+        self.info.configure(text=text)
+
+    # ----------------------------------------------------------------- dibujo
+    def redraw(self) -> None:
+        c = self.canvas
+        c.delete("all")
+        c.configure(bg=C_CARD, highlightbackground=C_BORDER)
+        w, h = max(c.winfo_width(), 300), max(c.winfo_height(), 200)
+        d = self.data
+        if not d or not d["times"]:
+            c.create_text(w / 2, h / 2, text="Sin datos", fill=C_MUTED, font=F_BASE)
+            return
+        self._clamp()
+        n = self._n()
+        a, b = self.first, min(n, self.first + self.count)
+        self.scroll.set(a / n, b / n)
+        lines = d.get("lines") or {} if self.show_lines.get() else {}
+        values = [v for v in d["high"][a:b] + d["low"][a:b] if v is not None]
+        for series in lines.values():
+            values += [v for v in series[a:b] if v is not None]
+        for trades, show in ((d.get("backtest") or [], self.show_bt.get()), (d.get("real") or [], self.show_real.get())):
+            if show:  # que las entradas/salidas visibles nunca queden fuera de la escala
+                for t in trades:
+                    if t.get("entry_idx") is not None and a <= t["entry_idx"] < b and t.get("entry"):
+                        values.append(t["entry"])
+                    if t.get("exit_idx") is not None and a <= t["exit_idx"] < b and t.get("exit"):
+                        values.append(t["exit"])
+        if not values:
+            return
+        lo, hi = min(values), max(values)
+        margin = (hi - lo) * 0.05 or abs(hi) * 0.001 or 1.0
+        lo, hi = lo - margin, hi + margin
+        x0, x1 = self.PAD_L, w - self.PAD_R
+        y0, y1 = self.PAD_T, h - self.PAD_B
+        step = (x1 - x0) / max(1, b - a)
+
+        def X(i: float) -> float:
+            return x0 + (i - a + 0.5) * step
+
+        def Y(v: float) -> float:
+            return y0 + (hi - v) / (hi - lo) * (y1 - y0)
+
+        # rejilla y escala de precios
+        for k in range(6):
+            v = lo + (hi - lo) * k / 5
+            c.create_line(x0, Y(v), x1, Y(v), fill=C_GRID)
+            c.create_text(x1 + 6, Y(v), text=fmt_price(v), anchor="w", fill=C_MUTED, font=F_SMALL)
+        label_every = max(1, int(110 / max(step, 0.1)))
+        for i in range(a, b, label_every):
+            c.create_line(X(i), y0, X(i), y1, fill=C_GRID)
+            if X(i) - 40 >= 0:  # sin etiquetas cortadas en el borde izquierdo
+                c.create_text(X(i), y1 + 4, text=d["times"][i][5:], anchor="n", fill=C_MUTED, font=F_SMALL)
+        if self._hover is not None and a <= self._hover < b:
+            c.create_rectangle(X(self._hover) - step / 2, y0, X(self._hover) + step / 2, y1,
+                               fill=C_SELECT, outline="")
+        # velas
+        body = max(1.0, step * 0.65)
+        for i in range(a, b):
+            o, hh, ll, cl = d["open"][i], d["high"][i], d["low"][i], d["close"][i]
+            if None in (o, hh, ll, cl):
+                continue
+            color = C_GREEN if cl >= o else C_RED
+            c.create_line(X(i), Y(hh), X(i), Y(ll), fill=color)
+            top, bottom = Y(max(o, cl)), Y(min(o, cl))
+            c.create_rectangle(X(i) - body / 2, top, X(i) + body / 2, max(bottom, top + 1),
+                               fill=color, outline=color)
+        # líneas de la estrategia
+        palette = [C_BLUE, C_ORANGE, C_GREY, "#ab47bc", "#26a69a"]
+        legend = []
+        for k, (name, series) in enumerate(lines.items()):
+            color = palette[k % len(palette)]
+            pts: list[float] = []
+            for i in range(a, b):
+                v = series[i]
+                if v is None:
+                    if len(pts) >= 4:
+                        c.create_line(*pts, fill=color, width=1.5)
+                    pts = []
+                    continue
+                pts += [X(i), Y(v)]
+            if len(pts) >= 4:
+                c.create_line(*pts, fill=color, width=1.5)
+            legend.append((name, color))
+        # operaciones
+        size = max(5.0, min(9.0, step * 0.8))
+        for kind, trades, show in (("bt", d.get("backtest") or [], self.show_bt.get()),
+                                   ("real", d.get("real") or [], self.show_real.get())):
+            if not show:
+                continue
+            for t in trades:
+                ei, xi = t.get("entry_idx"), t.get("exit_idx")
+                result_color = C_GREEN if t["pnl"] > 0 else C_RED
+                if ei is not None and xi is not None and (a <= ei < b or a <= xi < b):
+                    c.create_line(X(ei), Y(t["entry"]), X(xi), Y(t["exit"]), fill=result_color,
+                                  dash=(4, 3) if kind == "bt" else (), width=1 if kind == "bt" else 2)
+                if ei is not None and a <= ei < b:
+                    up = t["side"] == 1
+                    px, py = X(ei), Y(t["entry"])
+                    pts = ([px, py, px - size, py + size * 1.4, px + size, py + size * 1.4] if up else
+                           [px, py, px - size, py - size * 1.4, px + size, py - size * 1.4])
+                    color = C_BLUE if up else C_ORANGE
+                    c.create_polygon(*pts, outline=color, width=2, fill=color if kind == "real" else "")
+                if xi is not None and a <= xi < b:
+                    px, py = X(xi), Y(t["exit"])
+                    c.create_rectangle(px - size / 2, py - size / 2, px + size / 2, py + size / 2,
+                                       outline=result_color, width=2,
+                                       fill=result_color if kind == "real" else "")
+        # leyenda
+        lx = x0 + 6
+        legend_items = legend + [("Compra", C_BLUE), ("Venta", C_ORANGE), ("Salida +", C_GREEN),
+                                 ("Salida -", C_RED)]
+        for name, color in legend_items:
+            c.create_rectangle(lx, 8, lx + 10, 18, fill=color, outline=color)
+            item = c.create_text(lx + 14, 13, text=name, anchor="w", fill=C_TEXT, font=F_SMALL)
+            bbox = c.bbox(item)
+            lx = (bbox[2] if bbox else lx + 80) + 14
+
+
 class DiagnosticsDialog(tk.Toplevel):
     """Ventana con el informe de diagnóstico (coloreado) y botones para copiarlo o repetirlo."""
 
@@ -1262,6 +1582,7 @@ class ControlCenter(tk.Tk):
         self._build_config_tab()
 
         self._load_global_form()
+        self._auto_backup()
         self._refresh_table()
         names = list_profiles()
         if names:
@@ -1432,6 +1753,10 @@ class ControlCenter(tk.Tk):
                    command=self.emergency_close).pack(side="right")
         diag = ttk.Button(actions, text="Diagnóstico…", command=self.open_diagnostics)
         diag.pack(side="right", padx=8)
+        chart_btn = ttk.Button(actions, text="Gráfico…", command=self.open_chart)
+        chart_btn.pack(side="right")
+        Tooltip(chart_btn, "Velas del símbolo seleccionado con las líneas de su estrategia, las operaciones "
+                           "del backtest y las operaciones reales del bot")
         Tooltip(diag, "Comprueba el calendario de noticias, la correlación entre sus símbolos y el estado "
                       "interno de cada bot. Puede copiar el informe")
 
@@ -1776,6 +2101,12 @@ class ControlCenter(tk.Tk):
                 ttk.Button(srow, text="Iniciar con Windows", command=self.install_startup).pack(side="left")
                 ttk.Button(srow, text="Quitar", command=self.remove_startup).pack(side="left", padx=4)
                 ttk.Button(srow, text="Probar Telegram", command=self.test_telegram).pack(side="left", padx=4)
+            if name.startswith("Riesgo adaptativo"):
+                brow = ttk.Frame(box)
+                brow.grid(row=len(fields), column=0, columnspan=2, sticky="w", pady=(6, 0))
+                ttk.Button(brow, text="Crear copia ahora", command=self.backup_now).pack(side="left")
+                ttk.Button(brow, text="Restaurar…", command=self.restore_from_backup).pack(side="left", padx=4)
+                ttk.Button(brow, text="Abrir carpeta", command=self.open_backup_folder).pack(side="left", padx=4)
 
         self.adv_button = ttk.Button(inner, text="+ Mostrar opciones avanzadas", command=self._toggle_advanced)
         self.adv_button.pack(anchor="w", pady=(12, 6))
@@ -2066,6 +2397,11 @@ class ControlCenter(tk.Tk):
         if health:
             lines.append(f"Con las velas nuevas (desde {str(health.get('since', ''))[:16]}): PF "
                          f"{fmt(health.get('pf'))} en {health.get('trades', 0)} operaciones simuladas")
+        adaptive = (st.get("adaptive_risk") or {}) if live else {}
+        if adaptive.get("enabled") and (adaptive.get("multiplier") or 1) < 1:
+            lines.append(f"Riesgo adaptativo: {adaptive.get('streak')} pérdidas seguidas -> riesgo "
+                         f"{fmt(adaptive.get('risk_percent'), '{:.2f}')}% "
+                         f"({fmt(adaptive.get('multiplier'), '{:.0%}')} del normal)")
         news = (st.get("news") or {}) if live else {}
         if news:
             ev_n = news.get("event") or {}
@@ -2115,7 +2451,8 @@ class ControlCenter(tk.Tk):
             for title, key, spec in (("Profit Factor", "profit_factor", "{:.3f}"), ("Operaciones", "trades", "{}"),
                                      ("% de acierto", "win_rate", "{:.1%}"),
                                      ("Beneficio neto (precio)", "net_profit", "{:.5f}"),
-                                     ("Drawdown máx. (precio)", "max_drawdown", "{:.5f}")):
+                                     ("Drawdown máx. (precio)", "max_drawdown", "{:.5f}"),
+                                     ("Drawdown (pérdidas medias)", "dd_losses", "{:.1f}")):
                 tag = ()
                 if key == "profit_factor" and oos_m.get(key) is not None:
                     tag = ("ok",) if oos_m[key] >= 1 else ("bad",)
@@ -2385,6 +2722,14 @@ class ControlCenter(tk.Tk):
             if bp.running and not bp.stop_requested_at:
                 bp.request_stop()
                 self._append(bp, f"### {datetime.now():%H:%M:%S} Deteniendo…")
+
+    def open_chart(self) -> None:
+        """Abre el gráfico de velas del símbolo seleccionado."""
+        name = self.selected.get()
+        if not name:
+            messagebox.showinfo("Gráfico", "Seleccione un símbolo en la tabla.", parent=self)
+            return
+        ChartWindow(self, name)
 
     def open_diagnostics(self) -> None:
         """Abre (o reutiliza) la ventana de diagnóstico y lanza la comprobación."""
@@ -3248,6 +3593,87 @@ class ControlCenter(tk.Tk):
             self._fill_global(DEFAULT_CONFIG)
             self.gdirty = True
             self._set_cfg_status("Valores por defecto cargados (sin guardar).", C_ORANGE)
+
+    # ------------------------------------------------------- copias de seguridad
+    def _auto_backup(self) -> None:
+        g = self._gcfg()
+        if not g.get("auto_backup", True):
+            return
+        try:
+            import backup
+
+            backup.auto_backup(BASE_DIR, int(g.get("backups_keep", 10)))
+        except Exception:  # noqa: BLE001 - nunca impide abrir la ventana
+            logger.exception("No se pudo hacer la copia automática")
+
+    def backup_now(self) -> None:
+        import backup
+
+        if self.gdirty and not self.save_global(quiet=True):
+            return
+        try:
+            path = backup.create_backup(BASE_DIR, "manual")
+        except OSError as exc:
+            messagebox.showerror("Copia de seguridad", str(exc), parent=self)
+            return
+        self._set_cfg_status(f"Copia creada: backups/{path.name}", C_GREEN)
+        Toast(self, "Copia de seguridad creada", f"backups/{path.name}", C_GREEN)
+
+    def restore_from_backup(self) -> None:
+        import backup
+        from tkinter import filedialog
+
+        running = [n for n, p in self.procs.items() if p.running]
+        if running:
+            messagebox.showinfo("Restaurar copia", "Detenga primero los bots en marcha ("
+                                + ", ".join(running) + ") para restaurar una copia.", parent=self)
+            return
+        folder = backup.backup_dir(BASE_DIR)
+        folder.mkdir(parents=True, exist_ok=True)
+        path = filedialog.askopenfilename(parent=self, title="Elegir copia de seguridad",
+                                          initialdir=str(folder), filetypes=[("Copias del bot", "*.zip")])
+        if not path:
+            return
+        try:
+            info = backup.read_manifest(Path(path))
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("Restaurar copia", f"No es una copia válida: {exc}", parent=self)
+            return
+        created = str(info.get("created", "")).replace("T", " ") or "fecha desconocida"
+        if not messagebox.askyesno(
+                "Restaurar copia",
+                f"Copia del {created} ({len(info.get('files') or [])} archivos).\n\nSe sustituirá la "
+                "configuración actual (general, símbolos y parámetros); los símbolos que no estaban en la "
+                "copia se eliminarán. Antes se guarda una copia del estado actual.\n\n¿Restaurar?",
+                parent=self, icon="warning"):
+            return
+        try:
+            restored, previous = backup.restore_backup(Path(path), BASE_DIR)
+        except (ValueError, OSError) as exc:
+            messagebox.showerror("Restaurar copia", str(exc), parent=self)
+            return
+        self._load_global_form()
+        self._refresh_table()
+        names = list_profiles()
+        if names:
+            self.select_profile(names[0])
+        new_theme = str(self._gcfg().get("theme", "claro"))
+        if new_theme != THEME:
+            self.apply_theme(new_theme)
+        self._set_cfg_status(f"Copia restaurada ({len(restored)} archivos). Estado anterior guardado en "
+                             f"backups/{previous.name}", C_GREEN)
+        Toast(self, "Copia restaurada", f"{len(restored)} archivos · estado anterior en backups/{previous.name}",
+              C_GREEN, 10)
+
+    def open_backup_folder(self) -> None:
+        import backup
+
+        folder = backup.backup_dir(BASE_DIR)
+        folder.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            os.startfile(str(folder))  # type: ignore[attr-defined]  # noqa: S606
+        else:
+            messagebox.showinfo("Copias de seguridad", str(folder), parent=self)
 
     def test_connection(self) -> None:
         self._set_cfg_status("Conectando con MetaTrader 5…", C_BLUE)

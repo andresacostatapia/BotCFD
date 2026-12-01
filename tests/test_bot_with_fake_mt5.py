@@ -830,3 +830,30 @@ def test_refresh_live_data_between_reviews(fake, config_file) -> None:
     assert bot._deals_time == 0.0  # cambió el conjunto de posiciones: se relee el historial
     mt5_connector.safe_shutdown()
     bot.refresh_live_data()  # sin conexión: no hace nada ni falla
+
+
+def test_adaptive_risk_rules() -> None:
+    cfg = {"adaptive_risk": True, "adaptive_risk_after": 2, "adaptive_risk_factor": 0.5,
+           "adaptive_risk_min": 0.25}
+    assert [trading_bot.adaptive_multiplier(n, cfg) for n in range(6)] == [1.0, 1.0, 0.5, 0.25, 0.25, 0.25]
+    assert trading_bot.adaptive_multiplier(5, {**cfg, "adaptive_risk": False}) == 1.0
+    deals = [{"profit": -3.0}, {"profit": -1.0}, {"profit": 4.0}, {"profit": -2.0}]
+    assert trading_bot.losing_streak(deals) == 2
+    assert trading_bot.losing_streak([{"profit": 1.0}, {"profit": -1.0}]) == 0
+    assert trading_bot.losing_streak([]) == 0
+
+
+def test_adaptive_risk_reduces_lot(fake, config_file, monkeypatch) -> None:
+    bot = _fresh_bot(config_file)
+    lot_normal = bot.risk.calculate_lot(0.0050)
+    monkeypatch.setattr(mt5_connector, "get_bot_deals",
+                        lambda magic, days=7, limit=50: [{"profit": -10.0}, {"profit": -5.0}, {"profit": 8.0}])
+    bot.update_adaptive_risk()
+    assert bot.loss_streak == 2 and bot.risk.risk_multiplier == 0.5
+    assert bot.risk.effective_risk_percent == pytest.approx(bot.risk.risk_percent / 2)
+    lot_reduced = bot.risk.calculate_lot(0.0050)
+    assert lot_reduced == pytest.approx(lot_normal / 2, abs=0.011)
+    monkeypatch.setattr(mt5_connector, "get_bot_deals",
+                        lambda magic, days=7, limit=50: [{"profit": 3.0}, {"profit": -10.0}])
+    bot.update_adaptive_risk()
+    assert bot.loss_streak == 0 and bot.risk.risk_multiplier == 1.0

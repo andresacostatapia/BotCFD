@@ -422,3 +422,43 @@ def test_fitness_prefers_frequent_combinations(synthetic_ohlc: pd.DataFrame) -> 
     hard = se.make_fitness(cache, 0, len(cache), {**base, "min_trades_per_week": tpw * 2})(params)
     assert easy == pytest.approx(plain)
     assert hard == pytest.approx(plain * 0.25)
+
+
+# ------------------------------------------------------------- drawdown
+def test_dd_losses_and_drawdown_factor() -> None:
+    m = se.metrics_from_pnls([2.0, -1.0, -1.0, -1.0, 3.0, -1.0])
+    assert m.avg_loss == pytest.approx(1.0) and m.max_drawdown == pytest.approx(3.0)
+    assert m.dd_losses == pytest.approx(3.0)
+    assert se.drawdown_factor(m, 0.0) == 1.0          # desactivado
+    assert se.drawdown_factor(m, 5.0) == 1.0          # dentro del límite
+    assert se.drawdown_factor(m, 1.5) == pytest.approx(0.25)
+    assert se.metrics_from_pnls([1.0, 2.0]).dd_losses == 0.0  # sin pérdidas
+
+
+def test_fitness_penalizes_drawdown(synthetic_ohlc: pd.DataFrame) -> None:
+    cache = se.IndicatorCache(synthetic_ohlc)
+    params = {"lookback": 20, "trend": 50, "sl_mult": 1.5, "tp_mult": 2.0}
+    base = {"strategy": "ruptura", "fitness_folds": 1}
+    plain = se.make_fitness(cache, 0, len(cache), base)(params)
+    m = se.backtest(cache, params, 0, len(cache), base)
+    assert m.dd_losses > 1
+    loose = se.make_fitness(cache, 0, len(cache), {**base, "optimize_drawdown": True,
+                                                   "max_dd_losses": m.dd_losses + 1})(params)
+    tight = se.make_fitness(cache, 0, len(cache), {**base, "optimize_drawdown": True,
+                                                   "max_dd_losses": m.dd_losses / 2})(params)
+    assert loose == pytest.approx(plain) and tight == pytest.approx(plain * 0.25)
+
+
+def test_backtest_details_and_indicator_lines(synthetic_ohlc: pd.DataFrame) -> None:
+    cache = se.IndicatorCache(synthetic_ohlc)
+    params = {"lookback": 20, "trend": 50, "sl_mult": 1.5, "tp_mult": 2.0}
+    m = se.backtest(cache, params, 0, len(cache), {})
+    assert len(m.details) == m.trades > 0
+    d = m.details[0]
+    assert d["entry_idx"] == m.log[0][0] and d["exit_idx"] >= d["entry_idx"]
+    assert d["pnl"] == pytest.approx(m.pnls[0]) and d["reason"] in ("SL", "TP", "tiempo", "fin de datos",
+                                                                      "break-even", "fin de sesión")
+    assert d["entry"] == pytest.approx(cache.open_[d["entry_idx"]])
+    for name, p in STRATEGY_PARAMS.items():
+        lines = se.indicator_lines(cache, p)
+        assert lines and all(len(v) == len(cache) for v in lines.values()), name

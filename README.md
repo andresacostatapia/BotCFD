@@ -37,6 +37,8 @@ C:\MT5Bot\
 ├── risk_manager.py          # Pérdida diaria, spread y tamaño de lote (sin MT5, testeable)
 ├── news_filter.py           # Calendario económico (caché compartida) y ventanas de noticias (sin MT5)
 ├── diagnostics.py           # Informe de diagnóstico (noticias, correlación, estado de los bots)
+├── chart_data.py            # Datos del gráfico de velas (backtest + operaciones reales)
+├── backup.py                # Copias de seguridad de la configuración (ZIP en backups\)
 ├── mt5_connector.py         # Conexión MT5, datos, órdenes, gestión de posiciones, historial
 ├── bot_common.py            # Configuración por capas, perfiles, rutas y logging
 ├── config_panel.py          # Panel simple (modo consola)
@@ -84,6 +86,22 @@ y cada perfil se queda solo con lo suyo. Antes se copia todo a
   los bots que lanzó.
 * **Iniciar con Windows** crea un acceso en la carpeta *Inicio* que abre el Centro
   de control y arranca los símbolos activos (MT5 también debe abrirse e iniciar sesión).
+* **Gráfico…** (pestaña Operación): velas del símbolo seleccionado (200 a 2000) con
+  las **líneas de su estrategia** (medias, bandas, máximos/mínimos), las operaciones
+  que habría hecho el **backtest** con los parámetros actuales (triángulos huecos,
+  línea discontinua hasta la salida) y las **operaciones reales** del bot
+  (triángulos rellenos). Azul = compra, naranja = venta; salida verde/roja según el
+  resultado. Rueda del ratón = zoom, arrastrar = desplazar; al pasar el ratón por una
+  vela se ven sus datos y los de las operaciones que entran o salen en ella.
+* **Copias de seguridad** (Configuración general → *Riesgo adaptativo y copias*):
+  *Crear copia ahora*, *Restaurar…* y *Abrir carpeta*. Cada copia es un ZIP en
+  `backups\` con la configuración general, la de cada símbolo, sus parámetros e
+  historial de evolución, el estado del explorador y del laboratorio. Con
+  `auto_backup` se hace una copia automática al día al abrir la ventana y se
+  conservan las `backups_keep` (10) últimas; las manuales no se borran. Restaurar
+  exige detener antes los bots, guarda primero una copia del estado actual y elimina
+  los símbolos que no estaban en la copia. **Las copias incluyen el token de
+  Telegram**: guárdelas en un lugar privado.
 * **Diagnóstico…** (pestaña Operación): comprueba lo que no se ve en pantalla y
   muestra un informe coloreado que se puede **copiar**: conexión y tipo de cuenta;
   **calendario de noticias** (si se descargó, próximas noticias de sus divisas y qué
@@ -244,6 +262,12 @@ Motor genético: **`strategy-genome`** (PyPI, MIT) con fallback automático a **
 
   Si se acepta, los parámetros para operar se evolucionan con **todo** el historial.
   Con `validation_windows` = 1 se usa un solo corte 70/30.
+* **Drawdown** (`optimize_drawdown`, activado): además del Profit Factor, el
+  fitness de cada tramo se multiplica por (`max_dd_losses` / drawdown)² cuando el
+  drawdown supera `max_dd_losses` (10) **pérdidas medias** (≈ veces el riesgo por
+  operación). A igual PF gana la combinación con rachas de pérdidas más cortas. La
+  pestaña *Evolución* muestra el drawdown en pérdidas medias de entrenamiento y
+  validación.
 * **Parámetros frágiles** (`stability_check`, activado): se prueban 8 variantes de
   los parámetros elegidos, moviendo cada uno al azar hasta ±10 % de su rango. Si con
   esos vecinos el PF mediano es < 1, el resultado era un pico de suerte y se
@@ -324,11 +348,18 @@ reaccionar sin esperar al siguiente ciclo):
    entra en su apertura), **noticias** y **correlación** (ver abajo), **límite
    global** `max_open_positions_total` (entre todos los perfiles) → lote por riesgo
    (`risk_percent`, SL por ATR) → orden IOC (con fallback FOK/RETURN).
-7. **Pausa por rendimiento**: si el PF **real** de las últimas operaciones con los
+7. **Riesgo adaptativo** (`adaptive_risk`, activado): tras `adaptive_risk_after` (2)
+   pérdidas **reales** seguidas de un símbolo, su riesgo por operación se multiplica
+   por `adaptive_risk_factor` (0.5) por cada pérdida (2 → 50 %, 3 → 25 %…), nunca por
+   debajo de `adaptive_risk_min` (25 %). Una operación ganadora devuelve el riesgo
+   normal. Si el lote mínimo del bróker supera el riesgo reducido, la operación no se
+   abre. En simulación no hay operaciones reales y el riesgo no cambia. El detalle
+   del símbolo y el diagnóstico muestran la racha y el riesgo aplicado.
+8. **Pausa por rendimiento**: si el PF **real** de las últimas operaciones con los
    parámetros actuales (mínimo `auto_disable_min_trades`) cae bajo
    `auto_disable_pf`, deja de abrir operaciones y busca parámetros nuevos tras
    `retry_evolve_hours`.
-8. Escribe `logs/status_<perfil>.json` para el Centro de control y, si está
+9. Escribe `logs/status_<perfil>.json` para el Centro de control y, si está
    configurado, envía **avisos por Telegram** (`telegram_token`, `telegram_chat_id`).
 
 En **simulación** (`simulation` = true, por defecto en los perfiles nuevos) calcula
@@ -418,6 +449,9 @@ Todas las claves y sus valores por defecto: `risk_config.example.json`.
 | `news_url`, `news_refresh_hours` | Forex Factory, 6 | Calendario (JSON semanal) y cada cuánto se descarga |
 | `correlation_filter`, `correlation_threshold`, `max_correlated_positions` | true, 0.8, 1 | Control de posiciones correlacionadas en la misma dirección |
 | `min_trades_per_week`, `stability_check` | 2, true | Preferencia de frecuencia; rechazo de parámetros frágiles |
+| `optimize_drawdown`, `max_dd_losses` | true, 10 | Penalizar en la evolución drawdowns de más de N pérdidas medias |
+| `adaptive_risk`, `adaptive_risk_after`, `adaptive_risk_factor`, `adaptive_risk_min` | true, 2, 0.5, 0.25 | Riesgo adaptativo tras pérdidas reales seguidas |
+| `auto_backup`, `backups_keep` | true, 10 | Copia de seguridad diaria automática y cuántas conservar |
 | `telegram_token`, `telegram_chat_id` | "" | Avisos por Telegram (opcional) |
 | `autostart_bots`, `lab_workers` | false, 0 | Autoarranque de activos; procesos del laboratorio (0 = auto) |
 | `theme` | claro | Tema del Centro de control: `claro` u `oscuro` (se aplica al guardar, sin cerrar la ventana) |
@@ -487,7 +521,7 @@ configuración / símbolo / cuenta no DEMO · `3` conexión MT5 · `4` validaci�
    (para eso está *Cerrar posiciones de los bots…*).
 7. **Con `daily_loss_scope = bots`, el riesgo de sus operaciones manuales no lo
    controla el bot** (use `cuenta` si quiere que cuenten).
-8. **Probado en Linux con un MetaTrader5 simulado** (204 tests y la ventana
+8. **Probado en Linux con un MetaTrader5 simulado** (215 tests y la ventana
    recorrida en Xvfb). En Windows con MT5 real falta la prueba del usuario; los
    lanzadores `.bat`/`.ps1` solo se han revisado de forma estática.
 

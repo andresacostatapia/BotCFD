@@ -168,6 +168,9 @@ _DEFAULTS: dict[str, Any] = {
     "stability_check": False,
     # Preferencia de frecuencia (0 = sin preferencia): ver make_fitness().
     "min_trades_per_week": 0.0,
+    # Optimización del drawdown (ver drawdown_factor()).
+    "optimize_drawdown": False,
+    "max_dd_losses": 10.0,
 }
 
 
@@ -598,6 +601,25 @@ def _describe_entry(cache: IndicatorCache, params: dict[str, Any], i: int) -> tu
     return ind, wait
 
 
+def indicator_lines(cache: IndicatorCache, params: dict[str, Any]) -> dict[str, np.ndarray]:
+    """Líneas de la estrategia para dibujarlas sobre las velas (nombre -> serie)."""
+    name = strategy_of(params)
+    if name == "cruce_medias":
+        return {f"SMA {int(params['fast'])}": cache.sma(int(params["fast"])),
+                f"SMA {int(params['slow'])}": cache.sma(int(params["slow"]))}
+    if name == "reversion_media":
+        period, k = int(params["bb_period"]), float(params["bb_std"])
+        mid, sd = cache.sma(period), cache.rolling_std(period)
+        return {f"Bollinger {period} sup": mid + k * sd, f"Media {period}": mid,
+                f"Bollinger {period} inf": mid - k * sd}
+    lines = {f"Tendencia SMA {int(params['trend'])}": cache.sma(int(params["trend"]))}
+    if "lookback" in params:
+        lb = int(params["lookback"])
+        lines[f"Máximo {lb}"] = cache.highest(lb)
+        lines[f"Mínimo {lb}"] = cache.lowest(lb)
+    return lines
+
+
 def compute_signal(df: pd.DataFrame, params: dict[str, Any], atr_period: int = 14) -> dict[str, Any]:
     """
     Señal en la ÚLTIMA vela del DataFrame (debe ser una vela cerrada).
@@ -704,14 +726,19 @@ class BacktestMetrics:
     profit_factor: float = 0.0
     win_rate: float = 0.0
     max_drawdown: float = 0.0
+    #: pérdida media (positiva) y drawdown máximo medido en pérdidas medias (~ veces el riesgo)
+    avg_loss: float = 0.0
+    dd_losses: float = 0.0
     pnls: list[float] = field(default_factory=list, repr=False)
     #: (vela de entrada, vela de salida, lado) de cada operación
     log: list[tuple[int, int, int]] = field(default_factory=list, repr=False)
+    #: detalle de cada operación: velas, lado, precios de entrada/salida, resultado y motivo
+    details: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         """Representación serializable (redondeada, sin la lista de operaciones)."""
         return {k: (round(v, 6) if isinstance(v, float) else v)
-                for k, v in asdict(self).items() if k not in ("pnls", "log")}
+                for k, v in asdict(self).items() if k not in ("pnls", "log", "details")}
 
 
 def metrics_from_pnls(pnls: list[float], pf_cap: float = 10.0) -> BacktestMetrics:
@@ -732,6 +759,9 @@ def metrics_from_pnls(pnls: list[float], pf_cap: float = 10.0) -> BacktestMetric
         m.profit_factor = pf_cap if m.gross_profit > 0 else 0.0
     equity = np.cumsum(arr)
     m.max_drawdown = float((np.maximum.accumulate(np.maximum(equity, 0.0)) - equity).max())
+    if m.losses and m.gross_loss > 0:
+        m.avg_loss = m.gross_loss / m.losses
+        m.dd_losses = m.max_drawdown / m.avg_loss
     return m
 
 
@@ -787,6 +817,7 @@ def backtest(
 
     pnls: list[float] = []
     log: list[tuple[int, int, int]] = []
+    details: list[dict[str, Any]] = []
     i = max(start, 1)
     while i < end - 1:
         side = sig[i]
@@ -804,26 +835,27 @@ def backtest(
 
         exit_price = c[end - 1]
         exit_idx = end - 1
+        why = "fin de datos"
         for j in range(i + 1, end):
             if side == 1:
                 if lo[j] <= sl:
-                    exit_price, exit_idx = sl, j
+                    exit_price, exit_idx, why = sl, j, "SL"
                     break
                 if hi[j] >= tp:
-                    exit_price, exit_idx = tp, j
+                    exit_price, exit_idx, why = tp, j, "TP"
                     break
             else:
                 if hi[j] >= sl:
-                    exit_price, exit_idx = sl, j
+                    exit_price, exit_idx, why = sl, j, "SL"
                     break
                 if lo[j] <= tp:
-                    exit_price, exit_idx = tp, j
+                    exit_price, exit_idx, why = tp, j, "TP"
                     break
             if max_bars and (j - i) >= max_bars:
-                exit_price, exit_idx = c[j], j
+                exit_price, exit_idx, why = c[j], j, "tiempo"
                 break
             if flat_bars and cache.bars_to_close[j] < flat_bars:  # cierre antes del fin de sesión
-                exit_price, exit_idx = c[j], j
+                exit_price, exit_idx, why = c[j], j, "fin de sesión"
                 break
             # Gestión de la salida con la información de la vela j (vale desde la j+1).
             if side == 1:
@@ -842,10 +874,14 @@ def backtest(
         pnl = (exit_price - entry) * side - commission - cache.spread[i + 1] - pct * entry
         pnls.append(float(pnl))
         log.append((i + 1, exit_idx, int(side)))
+        details.append({"entry_idx": i + 1, "exit_idx": int(exit_idx), "side": int(side),
+                        "entry": float(entry), "exit": float(exit_price), "pnl": float(pnl),
+                        "reason": why if why != "SL" or abs(sl - entry) > 0 else "break-even"})
         i = max(exit_idx, i + 1)  # tras salir se pueden buscar nuevas señales
 
     metrics = metrics_from_pnls(pnls, float(cfg["pf_cap"]))
     metrics.log = log
+    metrics.details = details
     return metrics
 
 
@@ -868,6 +904,17 @@ def span_weeks(cache: IndicatorCache, start: int, end: int) -> float | None:
         return None
     seconds = float(cache.epoch[min(end, len(cache)) - 1] - cache.epoch[start])
     return seconds / (7 * 86400) if seconds > 0 else None
+
+
+def drawdown_factor(metrics: BacktestMetrics, limit: float) -> float:
+    """
+    Penalización por drawdown: 1 si el drawdown máximo no supera ``limit`` pérdidas
+    medias; si lo supera, (limit / drawdown)^2. Así, a igual Profit Factor, gana la
+    combinación con rachas de pérdidas más cortas. Sin límite (<= 0), 1.
+    """
+    if limit <= 0 or metrics.dd_losses <= limit:
+        return 1.0
+    return (limit / metrics.dd_losses) ** 2
 
 
 def frequency_factor(trades: int, weeks: float | None, target: float) -> float:
@@ -900,12 +947,16 @@ def make_fitness(
     todo el periodo, no las que tienen un pico de suerte en un solo tramo.
     Nunca se usan datos de validación (out-of-sample).
 
+    Con ``optimize_drawdown`` el fitness de cada tramo se multiplica además por
+    ``drawdown_factor`` (penaliza drawdowns de más de ``max_dd_losses`` pérdidas medias).
+
     Con ``min_trades_per_week`` > 0 el fitness de cada tramo se multiplica por
     ``frequency_factor``: la búsqueda prefiere combinaciones que operan al menos ese
     número de veces por semana (es una preferencia, no un requisito de aceptación).
     """
     min_trades = int(config.get("min_trades", _DEFAULTS["min_trades"]))
     target = float(config.get("min_trades_per_week", 0.0) or 0.0)
+    dd_limit = float(config.get("max_dd_losses", 0.0) or 0.0) if config.get("optimize_drawdown") else 0.0
     space = build_search_space(config)
     folds = fold_bounds(start, end, int(config.get("fitness_folds", _DEFAULTS["fitness_folds"])))
     # ceil: la suma de mínimos por tramo nunca queda por debajo de min_trades
@@ -918,7 +969,8 @@ def make_fitness(
             return 0.0  # slow <= fast: inválido
         def _score(a: int, b: int, needed: int) -> float:
             m = backtest(cache, p, a, b, config)
-            return fitness_from_metrics(m, needed) * frequency_factor(m.trades, span_weeks(cache, a, b), target)
+            return (fitness_from_metrics(m, needed) * frequency_factor(m.trades, span_weeks(cache, a, b), target)
+                    * drawdown_factor(m, dd_limit))
 
         if len(folds) == 1:
             return _score(start, end, min_trades)
@@ -1311,7 +1363,7 @@ def evolve_parameters(
 
 __all__ = [
     "SEARCH_SPACE", "SLTP_SPACE", "STRATEGY_SPACES", "TREND_STRATEGIES", "parameter_stability",
-    "monte_carlo", "span_weeks", "frequency_factor", "STRATEGY_LABELS", "DEFAULT_STRATEGY",
+    "monte_carlo", "span_weeks", "frequency_factor", "drawdown_factor", "indicator_lines", "STRATEGY_LABELS", "DEFAULT_STRATEGY",
     "strategy_of", "warmup_bars", "describe_state", "walk_forward_windows", "metrics_from_pnls",
     "REGIME_SPACE", "EXIT_SPACES", "EXTRA_SPACE", "adx", "detect_session_hours", "asset_config", "build_search_space", "evolve_parameters", "backtest", "compute_signal", "signal_array",
     "IndicatorCache", "BacktestMetrics", "fitness_from_metrics", "make_fitness",

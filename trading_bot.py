@@ -72,7 +72,8 @@ EVOLUTION_KEYS: tuple[str, ...] = (
     "oos_pf_ratio_min", "min_pf_in_sample", "pf_cap", "validation_windows", "min_pf_oos",
     "regime_filter", "trading_hours", "exit_management", "be_atr_mult", "trail_atr_mult",
     "max_bars_in_trade", "atr_period", "sl_atr_mult", "tp_atr_mult", "evolve_sl_tp",
-    "stability_check", "min_trades_per_week", "asset_class", "session_hours",
+    "stability_check", "min_trades_per_week", "optimize_drawdown", "max_dd_losses",
+    "asset_class", "session_hours",
     "avoid_open_minutes", "flat_before_close_minutes", "long_only", "commission_override",
     "stock_commission_pct",
 )
@@ -97,6 +98,34 @@ def correlated_positions(symbol: str, magic: int, side: int, positions: list[Any
         if side * pos_side * (1 if corr > 0 else -1) > 0:
             linked.append(f"{pos.symbol} {'BUY' if pos_side == 1 else 'SELL'} (corr {corr:+.2f})")
     return linked
+
+
+def adaptive_multiplier(streak: int, config: dict[str, Any]) -> float:
+    """
+    Riesgo adaptativo: con ``streak`` pérdidas SEGUIDAS, a partir de ``adaptive_risk_after``
+    el riesgo se multiplica por ``adaptive_risk_factor`` por cada pérdida (2 pérdidas con
+    factor 0.5 -> 50 %, 3 -> 25 %…), nunca por debajo de ``adaptive_risk_min``. Una
+    operación ganadora corta la racha y devuelve el riesgo normal.
+    """
+    if not config.get("adaptive_risk"):
+        return 1.0
+    after = max(1, int(config.get("adaptive_risk_after", 2)))
+    if streak < after:
+        return 1.0
+    factor = float(config.get("adaptive_risk_factor", 0.5))
+    floor = float(config.get("adaptive_risk_min", 0.25))
+    return max(floor, factor ** (streak - after + 1))
+
+
+def losing_streak(deals: list[dict[str, Any]]) -> int:
+    """Pérdidas seguidas más recientes (``deals`` de más reciente a más antigua)."""
+    streak = 0
+    for deal in deals:
+        if float(deal.get("profit", 0.0)) < 0:
+            streak += 1
+        else:
+            break
+    return streak
 
 
 def config_fingerprint(config: dict[str, Any]) -> str:
@@ -337,6 +366,8 @@ class TradingBot:
         self.last_health_ts: float = time.time()
         self.health: dict[str, Any] | None = None
         self.params_source = ""  # cómo se obtuvieron: búsqueda nueva / reutilizados / conservados
+        self.loss_streak = 0
+        self._adaptive_ready = False
         self.halt_notified = False
         # Modo acciones: tipo de activo, sesión detectada y reglas efectivas
         self.asset_class = "otro"
@@ -724,6 +755,7 @@ class TradingBot:
         old = self.config
         self.config = new_cfg
         self.risk.update_config(new_cfg)
+        self.apply_adaptive_risk()  # por si cambió la configuración del riesgo adaptativo
         if new_cfg.get("asset_class") != old.get("asset_class"):
             self.resolve_asset()
         self.update_rules()
@@ -903,6 +935,8 @@ class TradingBot:
         positions = mt5c.get_positions(symbol, magic)
         self.last_positions = positions
         self.track_closed_positions(positions)
+        if not self._adaptive_ready:
+            self.update_adaptive_risk()
 
         halted = not self.check_daily_loss()
         if halted and not self.halt_logged:
@@ -1338,7 +1372,31 @@ class TradingBot:
             self.registry.remove(ticket)
         if closed:
             self._deals_time = 0.0  # el historial se relee en la próxima publicación del estado
+            self.update_adaptive_risk()
             self.evaluate_performance()
+
+    def update_adaptive_risk(self) -> None:
+        """Recalcula la racha de pérdidas REALES del símbolo y el multiplicador de riesgo."""
+        self._adaptive_ready = True
+        try:
+            deals = mt5c.get_bot_deals(int(self.config["magic"]), days=60, limit=30)
+        except Exception:  # noqa: BLE001 - sin historial: se mantiene lo anterior
+            logger.debug("No se pudo leer el historial para el riesgo adaptativo", exc_info=True)
+            return
+        self.loss_streak = losing_streak(deals)
+        self.apply_adaptive_risk()
+
+    def apply_adaptive_risk(self) -> None:
+        """Aplica al RiskManager el multiplicador de la racha actual (y lo registra si cambia)."""
+        mult = adaptive_multiplier(self.loss_streak, self.config)
+        if abs(mult - self.risk.risk_multiplier) > 1e-9:
+            if mult < 1.0:
+                logger.warning("Riesgo adaptativo: %d pérdidas seguidas -> riesgo %.2f%% (%.0f%% del normal).",
+                               self.loss_streak, self.risk.risk_percent * mult, 100 * mult)
+                self.notifier.send(f"Riesgo reducido al {100 * mult:.0f}% tras {self.loss_streak} pérdidas seguidas")
+            else:
+                logger.info("Riesgo adaptativo: racha cortada, riesgo normal (%.2f%%).", self.risk.risk_percent)
+        self.risk.risk_multiplier = mult
 
     def evaluate_performance(self) -> None:
         """Pausa el símbolo si su rendimiento REAL con los parámetros actuales es malo."""
@@ -1516,6 +1574,9 @@ class TradingBot:
                 health=self.health,
                 news=self.news_info,
                 params_source=self.params_source,
+                adaptive_risk={"enabled": bool(self.config.get("adaptive_risk")), "streak": self.loss_streak,
+                               "multiplier": self.risk.risk_multiplier,
+                               "risk_percent": self.risk.effective_risk_percent},
                 filters={"news": bool(self.config.get("news_filter")),
                          "correlation": bool(self.config.get("correlation_filter"))},
                 strategy=(self.evolution or {}).get("strategy") if self.params else None,

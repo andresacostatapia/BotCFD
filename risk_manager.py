@@ -100,6 +100,8 @@ class RiskManager:
         self.last_equity: float | None = None
         self.last_spread: float | None = None
         self.last_rejection: str = ""
+        #: Multiplicador del riesgo por operación (riesgo adaptativo: < 1 tras una racha de pérdidas).
+        self.risk_multiplier: float = 1.0
 
     # ------------------------------------------------------------------ config
     def update_config(self, config: dict[str, Any]) -> None:
@@ -285,7 +287,7 @@ class RiskManager:
             )
             return None
 
-        risk_money = account.equity * self.risk_percent / 100.0
+        risk_money = account.equity * self.effective_risk_percent / 100.0
         risk_ticks = stop_loss_distance / spec.tick_size
         loss_per_lot = risk_ticks * spec.tick_value
         raw_lot = risk_money / loss_per_lot
@@ -318,12 +320,17 @@ class RiskManager:
         logger.info(
             "Lote calculado: %.2f (bruto %.4f) | riesgo %.2f (%.2f%% de %.2f) | "
             "SL %.5f = %.1f ticks | pérdida/lote %.2f | riesgo real %.2f",
-            lot, raw_lot, risk_money, self.risk_percent, account.equity,
+            lot, raw_lot, risk_money, self.effective_risk_percent, account.equity,
             stop_loss_distance, risk_ticks, loss_per_lot, lot * loss_per_lot,
         )
         return lot
 
     # ------------------------------------------------------------------ estado
+    @property
+    def effective_risk_percent(self) -> float:
+        """Riesgo por operación aplicado: ``risk_percent`` x ``risk_multiplier``."""
+        return self.risk_percent * max(0.0, min(1.0, float(getattr(self, "risk_multiplier", 1.0))))
+
     def status(self) -> dict[str, Any]:
         """Devuelve el estado actual del gestor para mostrar en GUI/consola."""
         loss_pct = (
@@ -343,6 +350,8 @@ class RiskManager:
             "last_spread": self.last_spread,
             "max_spread": self.max_spread,
             "risk_percent": self.risk_percent,
+            "risk_multiplier": self.risk_multiplier,
+            "effective_risk_percent": self.effective_risk_percent,
             "lot_range": [self.min_lot, self.max_lot],
             "last_rejection": self.last_rejection,
         }

@@ -186,6 +186,12 @@ def check_bots(profiles: list[dict[str, Any]]) -> dict[str, Any]:
             lvl = "ok" if (health.get("pf") or 0) >= 1 else "warn"
             _add(sec, lvl, f"    Con velas nuevas (desde {str(health.get('since', ''))[:16]}): PF "
                            f"{health.get('pf')} en {health.get('trades')} operaciones simuladas")
+        adaptive = st.get("adaptive_risk") or {}
+        if adaptive.get("enabled"):
+            mult = float(adaptive.get("multiplier") or 1.0)
+            _add(sec, "warn" if mult < 1 else "ok",
+                 f"    Riesgo adaptativo: {adaptive.get('streak', 0)} pérdida(s) seguida(s) -> riesgo "
+                 f"{float(adaptive.get('risk_percent') or 0):.2f}% ({mult:.0%} del normal)")
         news = st.get("news")
         filters = st.get("filters") or {}
         if filters.get("news") and not news:

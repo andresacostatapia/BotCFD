@@ -191,6 +191,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "min_pf_oos": 1.0,                # PF mínimo absoluto en validación
     "regime_filter": True,            # filtro ADX evolucionado (tendencia vs rango)
     "stability_check": True,          # rechaza parámetros "frágiles" (los vecinos ±10% pierden)
+    "optimize_drawdown": True,        # la evolución penaliza drawdowns grandes (además del Profit Factor)
+    "max_dd_losses": 10.0,            # drawdown tolerado sin penalizar, en pérdidas medias (~ veces el riesgo)
     "min_trades_per_week": 2.0,       # preferencia: la evolución favorece >= N operaciones/semana (0 = sin preferencia)
     "trading_hours": "",              # "" = 24 h; "10-19" = solo de 10 a 19 h del servidor
     "exit_management": "ninguna",     # ninguna | breakeven | trailing
@@ -218,6 +220,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "retry_evolve_hours": 6,          # si la validación descarta, reintentar cada N horas (0 = el bot se detiene)
     "reuse_evolution": True,          # al arrancar, reutilizar parámetros aceptados recientes (misma configuración)
     "health_check_hours": 24,         # revisar cada N horas los parámetros con las velas nuevas (0 = nunca)
+    # --- Riesgo adaptativo ---
+    "adaptive_risk": True,            # reducir el riesgo tras una racha de pérdidas del símbolo
+    "adaptive_risk_after": 2,         # pérdidas SEGUIDAS a partir de las que se reduce
+    "adaptive_risk_factor": 0.5,      # multiplicador por cada pérdida a partir de ahí (0.5 = la mitad)
+    "adaptive_risk_min": 0.25,        # nunca por debajo de esta fracción del riesgo normal
+    # --- Copias de seguridad ---
+    "auto_backup": True,              # copia diaria automática al abrir el Centro de control
+    "backups_keep": 10,               # copias automáticas que se conservan
     # --- Noticias y correlación ---
     "news_filter": True,              # no abrir operaciones alrededor de noticias de las divisas del símbolo
     "news_impact": "alto",            # "alto" = solo alto impacto | "medio" = alto y medio
@@ -454,7 +464,8 @@ def validate_config(config: dict[str, Any]) -> list[str]:
         errors.append("'max_open_positions_total' debe ser un entero >= 0 (0 = sin límite)")
 
     for key in ("enabled", "simulation", "regime_filter", "stability_check", "autostart_bots",
-                "reuse_evolution", "news_filter", "news_close_positions", "correlation_filter"):
+                "reuse_evolution", "news_filter", "news_close_positions", "correlation_filter",
+                "optimize_drawdown", "adaptive_risk", "auto_backup"):
         if not isinstance(config.get(key), bool):
             errors.append(f"'{key}' debe ser true/false")
 
@@ -525,6 +536,19 @@ def validate_config(config: dict[str, Any]) -> list[str]:
         value = _num(key)
         if value is not None and value <= 0:
             errors.append(f"'{key}' debe ser > 0")
+    mdd = config.get("max_dd_losses")
+    if isinstance(mdd, bool) or not isinstance(mdd, (int, float)) or not 0 <= float(mdd) <= 100:
+        errors.append("'max_dd_losses' debe estar entre 0 y 100")
+    after = config.get("adaptive_risk_after")
+    if isinstance(after, bool) or not isinstance(after, int) or not 1 <= after <= 20:
+        errors.append("'adaptive_risk_after' debe ser un entero entre 1 y 20")
+    for key in ("adaptive_risk_factor", "adaptive_risk_min"):
+        value = config.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.05 <= float(value) <= 1.0:
+            errors.append(f"'{key}' debe estar entre 0.05 y 1.0")
+    keep = config.get("backups_keep")
+    if isinstance(keep, bool) or not isinstance(keep, int) or not 1 <= keep <= 100:
+        errors.append("'backups_keep' debe ser un entero entre 1 y 100")
     srs = config.get("status_refresh_seconds")
     if isinstance(srs, bool) or not isinstance(srs, int) or not 0 <= srs <= 300:
         errors.append("'status_refresh_seconds' debe ser un entero entre 0 y 300")

@@ -13,3 +13,6 @@ global_config.json
 evolved_params*.json
 logs/*
 !logs/.gitkeep
+
+# Copias de seguridad (contienen la configuración, incluido el token de Telegram)
+backups/
