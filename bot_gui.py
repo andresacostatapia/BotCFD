@@ -3518,10 +3518,21 @@ class ControlCenter(tk.Tk):
 
     def scout_activate(self) -> None:
         state = read_json(SCOUT_STATE_PATH) or {}
-        keys = self.scout_tree.selection()
+        watching = list(self.scout_watch.selection())
+        keys = list(self.scout_tree.selection()) + watching
         if not keys:
-            messagebox.showinfo("Explorador", "Seleccione una o varias propuestas.", parent=self)
+            messagebox.showinfo("Explorador", "Seleccione una o varias filas en 'Propuestas' o en "
+                                              "'En observación' y vuelva a pulsar 'Activar seleccionadas'.",
+                                parent=self)
             return
+        if watching:
+            names = ", ".join(k.replace("|", " ") for k in watching[:6]) + ("…" if len(watching) > 6 else "")
+            if not messagebox.askyesno(
+                    "Explorador",
+                    f"{len(watching)} de las seleccionadas aún NO están confirmadas ({names}).\n\n"
+                    "Solo pasaron una exploración: puede ser suerte. Lo prudente es esperar a que se confirmen "
+                    "con datos nuevos.\n\n¿Activarlas igualmente (en simulación)?", parent=self):
+                return
         items = []
         for key in keys:
             c = (state.get("candidates") or {}).get(key)

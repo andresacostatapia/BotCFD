@@ -378,9 +378,14 @@ siguen **en observación** (1 de 2).
 1. **Cargar** y marque categorías (Forex, Indices, Metals…) o subcategorías.
 2. Elija timeframes y estrategias.
 3. **Explorar ahora** o marque *Explorar automáticamente* y **Guardar configuración**.
-4. **En observación:** aceptadas en una exploración, esperando confirmarse.
+4. **En observación:** aceptadas en una exploración, esperando confirmarse. Una
+   confirmación solo cuenta si desde la anterior se cerró al menos una vela nueva
+   (1 h en H1), así que repetir *Explorar ahora* enseguida no confirma nada.
    **Propuestas:** confirmadas. Seleccione y **Activar seleccionadas (en simulación)**,
-   o **Descartar** las que no quiera ver más.
+   o **Descartar** las que no quiera ver más. También puede activar filas de
+   *En observación*: el programa le avisará de que aún no están confirmadas.
+5. El resumen encima de *Propuestas* indica cuántos símbolos y combinaciones se
+   evaluaron y cuántos se omitieron (por spread alto, sin datos…).
 
 ---
 
