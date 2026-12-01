@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -164,9 +166,52 @@ def test_unknown_symbol_suggests_correct_name(fake: FakeMT5, caplog) -> None:
 
 
 def test_main_exits_with_config_code_on_unknown_symbol(fake: FakeMT5, config_file) -> None:
-    bot_common.save_config({"symbol": "us500"}, config_file)
+    bot_common.save_config({"symbol": "XPTUSD"}, config_file)
     assert trading_bot.main(["--config", str(config_file)]) == trading_bot.EXIT_CONFIG
     assert not mt5_connector.is_connected()
+
+
+def test_main_adapts_symbol_to_connected_account(fake: FakeMT5, config_file, monkeypatch) -> None:
+    """Mapeo de símbolos: 'us500' se reconoce como 'US500' en esta cuenta y se guarda en el perfil."""
+    bot_common.save_config({"symbol": "us500", "close_positions_on_error": True}, config_file)
+    monkeypatch.setattr(trading_bot.TradingBot, "run", lambda self: (_ for _ in ()).throw(KeyboardInterrupt))
+    assert trading_bot.main(["--config", str(config_file), "--dry-run"]) in (trading_bot.EXIT_OK,
+                                                                           trading_bot.EXIT_VALIDATION)
+    saved = json.loads(config_file.read_text(encoding="utf-8"))
+    assert saved["symbol"] == "US500" and saved["account"] == "123@Fake-Demo"
+    assert saved["symbol_map"]["123@Fake-Demo"]["symbol"] == "US500"
+    assert saved["close_positions_on_error"] is True            # el resto del archivo no se toca
+    import accounts
+    assert "123@Fake-Demo" in accounts.load_accounts(config_file.parent)
+
+
+def test_bot_stops_if_mt5_account_changes(fake: FakeMT5, config_file, monkeypatch) -> None:
+    """Si en MT5 se cambia de cuenta con el bot en marcha, se detiene sin tocar posiciones."""
+    bot_common.save_config({"max_spread": 0.0005, "close_positions_on_error": True,
+                            "min_pf_in_sample": 0.0, "oos_pf_ratio_min": 0.0001, "min_trades": 1,
+                            "min_trades_oos": 1, "min_pf_oos": 0.0, "validation_windows": 1,
+                            "regime_filter": False}, config_file)
+    fake.positions.append(__import__("types").SimpleNamespace(
+        ticket=99, symbol="EURUSD", volume=0.1, magic=20250101, type=0))
+
+    def switch_then_step(self):
+        fake.login, fake.server = 777, "Other-Live"
+        self.step()
+
+    monkeypatch.setattr(trading_bot.TradingBot, "run", switch_then_step)
+    assert trading_bot.main(["--config", str(config_file)]) == trading_bot.EXIT_CONFIG
+    assert len(fake.positions) == 1                             # sin cierre de seguridad
+    status = json.loads(bot_common.profile_paths(config_file).status.read_text(encoding="utf-8"))
+    assert "cambió de cuenta" in status["message"]
+
+
+def test_saved_params_are_per_broker() -> None:
+    bot = trading_bot.TradingBot.__new__(trading_bot.TradingBot)
+    bot.broker, bot.broker_switched = "NextTrade", False
+    assert bot._same_broker({"broker": "NextTrade"}) and not bot._same_broker({"broker": "Pepperstone"})
+    assert bot._same_broker({})                                  # sin marca y sin cambio de bróker
+    bot.broker_switched = True
+    assert not bot._same_broker({})                              # venía de otro bróker: no reutilizar
 
 
 def test_get_rates_adds_spread_in_price(fake: FakeMT5) -> None:

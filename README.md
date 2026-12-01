@@ -138,6 +138,32 @@ y cada perfil se queda solo con lo suyo. Antes se copia todo a
   negativo y, en el log, cada número negativo (y la línea entera si una operación
   se cierra con pérdida).
 
+### Cuentas y símbolos (varias cuentas, un solo conjunto de bots)
+
+El mismo conjunto de bots sirve para varias cuentas de MT5, aunque sean de brókers
+distintos donde el activo se llama de otra forma (**mapeo de símbolos**): `US500` =
+`SPX500`, `GER40` = `DE40`, `XAUUSD` = `GOLD`, `EURUSD` = `EURUSD.a`… Cada bot
+recuerda, por cuenta, su símbolo, su spread máximo y si está activo
+(`symbol_map`, `account` en su `risk_config*.json`; las cuentas, en `accounts.json`).
+
+* **Ventana *Cuentas…*** (pestaña Operación): muestra la cuenta conectada y, para
+  cada bot, el símbolo que usaría en ella (mismo nombre, el mismo con sufijo del
+  bróker, un alias conocido del mismo activo o la equivalencia guardada). Si hay
+  varios candidatos se elige con doble clic; si no existe, el bot se **desactiva**
+  en esa cuenta y se reactiva al volver a la anterior. Para cuentas nuevas calcula el
+  spread máximo con el spread actual (×2,5). *Aplicar a los bots* lo guarda (con los
+  bots detenidos). Aquí también se **renombran** y **quitan** cuentas.
+* **Agregar otra cuenta**: inicie sesión en ella en MT5, abra *Cuentas…* (o pulse
+  *Volver a comprobar*) y *Aplicar a los bots*: queda registrada.
+* **Al arrancar cada bot** se adapta solo: usa la equivalencia guardada o, si no la
+  hay, la única equivalente segura (y lo avisa en el log y por Telegram). Si es
+  ambiguo o no existe, **no opera** y explica qué hacer.
+* **Parámetros por bróker**: los optimizados se marcan con el bróker; con datos de
+  otro bróker no se reutilizan y el bot busca de nuevo con los de la cuenta actual.
+* **Cambio de cuenta con bots en marcha**: el bot lo detecta (en cada revisión y
+  cada `status_refresh_seconds`) y **se detiene** sin tocar posiciones (las de la
+  cuenta anterior siguen con su SL/TP). Detenga los bots antes de cambiar de cuenta.
+
 ### Explorador (`scout.py`)
 
 1. **Universo:** símbolos operables de las categorías elegidas, ordenados por coste

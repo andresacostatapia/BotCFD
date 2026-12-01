@@ -214,6 +214,56 @@ Abre una orden **real en la cuenta demo** con el lote mínimo, SL y TP por ATR, 
 cierra sola tras los minutos indicados. Sirve para comprobar que las órdenes se
 ejecutan sin esperar a una señal. Se niega si la cuenta no es demo.
 
+### 3.8 Cuentas y símbolos (cambiar de cuenta o de bróker)
+
+Use **un solo conjunto de bots** en varias cuentas (por ejemplo, una demo de
+Pepperstone y una real de NextTrade). En cada bróker un activo puede llamarse
+distinto: el S&P 500 es `US500` en uno y `SPX500` en otro; el oro, `XAUUSD` o `GOLD`;
+el euro-dólar, `EURUSD` o `EURUSD.a`. Cada bot **recuerda qué símbolo usa en cada
+cuenta**.
+
+**Para cambiar de cuenta:**
+
+1. Pulse **Detener todos**.
+2. En MetaTrader 5 inicie sesión en la otra cuenta.
+3. En la pestaña Operación pulse **Cuentas…**.
+
+![Cuentas y símbolos: cuenta nueva](img/guia/22_cuentas.png)
+
+La tabla muestra, para cada bot, el símbolo actual y el que usará en esta cuenta:
+
+| Estado | Qué significa |
+|---|---|
+| **Sin cambios / Mismo símbolo** | Ya estaba adaptado o el nombre es igual |
+| **Equivalente** | Encontró el mismo activo con otro nombre (columna *Cómo se encontró*) |
+| **Elegir (doble clic)** | Hay varios candidatos (p. ej. `EURUSD.a` y `EURUSD.m`): doble clic y elija |
+| **No existe: se desactivará** | Este bróker no tiene ese activo: el bot se desactiva **solo en esta cuenta** |
+| **Spread actual > máximo** | Revise el spread máximo del bot en esta cuenta |
+
+4. Escriba un **nombre** para la cuenta (p. ej. "NextTrade real") y pulse
+   **Aplicar a los bots**. Para las cuentas nuevas, el spread máximo se calcula con el
+   spread actual ×2,5 (casilla debajo de la tabla).
+5. Pulse **Iniciar activos**.
+
+![Cuentas y símbolos: ya adaptado](img/guia/23_cuentas_aplicado.png)
+
+Al **volver** a la cuenta anterior repita los pasos: recupera exactamente lo que
+tenía allí (símbolos, spreads y los bots que había desactivado).
+
+**Agregar otra cuenta:** inicie sesión en ella en MT5, abra **Cuentas…** y pulse
+**Aplicar a los bots**. En *Cuentas registradas* puede **renombrar** o **quitar** cuentas.
+
+**Si se olvida del asistente:** al iniciarse, cada bot se adapta solo si la
+equivalencia es segura (lo avisa en el log). Si hay dudas o el activo no existe en la
+cuenta, **no opera** y el motivo aparece en la tabla de la pestaña Operación.
+
+**Si cambia de cuenta con los bots en marcha**, cada bot lo detecta y **se detiene**
+sin tocar las posiciones (las de la cuenta anterior siguen con su SL/TP).
+
+**Parámetros:** si la cuenta nueva es de **otro bróker**, cada bot vuelve a buscar
+sus parámetros con los datos de ese bróker (tarda unos minutos al iniciarse): los
+precios y spreads no son idénticos entre brókers.
+
 ---
 
 ## 4. Laboratorio: encontrar qué operar (paso a paso)
@@ -472,7 +522,8 @@ prudentes.
 | **"Sin calendario" en el Diagnóstico** | El PC no descarga el calendario de noticias (antivirus/firewall/internet). Sin calendario no se pausa nada |
 | **¿Uso "Reiniciar (re-evoluciona)"?** | Solo tras cambiar algo (timeframe, estrategia, historial) o si han pasado días. Pulsarlo repetidamente es buscar hasta que "salga" por suerte |
 | **Muchos símbolos sin parámetros tras actualizar** | Si cambió la forma de buscar, al arrancar el bot conserva los últimos parámetros aceptados mientras sigan funcionando |
-| **Cambié a una cuenta REAL u otro bróker** | Laboratorio, Explorador, gráfico, estadísticas y diagnóstico funcionan con cualquier cuenta (solo leen datos). Los bots **no arrancan** en una cuenta REAL mientras esté marcado *Solo cuenta DEMO*. Con otro bróker pulse *Cargar* en el Explorador para leer sus categorías, y revise nombres de símbolos y spreads (*Editar… → Ajustar con MT5*). *Probar conexión* indica si la cuenta es DEMO o REAL |
+| **Cambié a una cuenta REAL u otro bróker** | Detenga los bots y use **Cuentas…** ([3.8](#38-cuentas-y-símbolos-cambiar-de-cuenta-o-de-bróker)): adapta los símbolos de cada bot. Laboratorio, Explorador, gráfico, estadísticas y diagnóstico funcionan con cualquier cuenta (solo leen datos). Los bots **no arrancan** en una cuenta REAL mientras esté marcado *Solo cuenta DEMO*. Con otro bróker pulse *Cargar* en el Explorador para leer sus categorías. *Probar conexión* indica si la cuenta es DEMO o REAL |
+| **"Tiene varios equivalentes" / "no existe en esta cuenta"** | El bot no sabe qué símbolo usar en la cuenta conectada: **Cuentas…** y elija con doble clic (o déjelo desactivado en esa cuenta) |
 | **Quiero volver a una configuración anterior** | Configuración general → *Restaurar…* (detenga antes los bots) |
 
 ---

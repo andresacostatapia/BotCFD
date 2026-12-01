@@ -1586,6 +1586,346 @@ class BotProcess:
             self.proc.terminate()
 
 
+class SymbolChooser(tk.Toplevel):
+    """Elegir a mano el símbolo de un bot en la cuenta conectada (o marcarlo como no disponible)."""
+
+    UNAVAILABLE = "(no disponible en esta cuenta)"
+
+    def __init__(self, master: tk.Toplevel, profile: str, current: str, candidates: list[str],
+                 names: list[str], on_choice: Callable[[str], None]) -> None:
+        super().__init__(master)
+        self.title(f"Símbolo de '{profile}' en esta cuenta")
+        self.configure(bg=C_BG)
+        self.geometry("460x480")
+        self.transient(master)
+        self.grab_set()
+        self.names = sorted(names, key=str.lower)
+        self.candidates = candidates
+        self.on_choice = on_choice
+        frm = ttk.Frame(self, padding=12)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text=f"Antes operaba {current}. Elija su equivalente en esta cuenta:",
+                  wraplength=430).pack(anchor="w")
+        self.query = tk.StringVar()
+        ent = ttk.Entry(frm, textvariable=self.query)
+        ent.pack(fill="x", pady=(8, 4))
+        ent.focus_set()
+        self.query.trace_add("write", lambda *_: self._fill())
+        self.listbox = tk.Listbox(frm, bg=C_CARD, fg=C_TEXT, selectbackground=C_BLUE, relief="flat",
+                                  highlightthickness=1, highlightbackground=C_BORDER, font=F_BASE)
+        self.listbox.pack(fill="both", expand=True)
+        self.listbox.bind("<Double-Button-1>", lambda _e: self._ok())
+        ttk.Label(frm, text="Arriba los candidatos sugeridos; escriba para buscar entre todos los símbolos.",
+                  style="Muted.TLabel", wraplength=430).pack(anchor="w", pady=(4, 0))
+        row = ttk.Frame(frm)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Button(row, text="Usar este", style="Accent.TButton", command=self._ok).pack(side="left")
+        ttk.Button(row, text="Cancelar", command=self.destroy).pack(side="right")
+        self._fill()
+
+    def _fill(self) -> None:
+        q = self.query.get().strip().lower()
+        self.listbox.delete(0, "end")
+        shown = [c for c in self.candidates if q in c.lower()]
+        shown += [n for n in self.names if n not in shown and q and q in n.lower()][:200]
+        for name in shown:
+            self.listbox.insert("end", name)
+        self.listbox.insert("end", self.UNAVAILABLE)
+        if shown:
+            self.listbox.selection_set(0)
+
+    def _ok(self) -> None:
+        sel = self.listbox.curselection()
+        if not sel:
+            return
+        value = self.listbox.get(sel[0])
+        self.on_choice("" if value == self.UNAVAILABLE else value)
+        self.destroy()
+
+
+class AccountsDialog(tk.Toplevel):
+    """
+    Cuentas y símbolos: adapta el conjunto de bots a la cuenta conectada en MT5
+    (mapeo de símbolos entre brókers) y administra las cuentas registradas.
+    """
+
+    STATE_TEXT = {"actual": ("Sin cambios", "ok"), "exacto": ("Mismo símbolo", "ok"),
+                  "equivalente": ("Equivalente", "info"), "ambiguo": ("Elegir (doble clic)", "warn"),
+                  "no_existe": ("No existe: se desactivará", "bad"), "manual": ("Elegido a mano", "info"),
+                  "no_disponible": ("No disponible: se desactivará", "bad")}
+
+    def __init__(self, app: "ControlCenter") -> None:
+        super().__init__(app)
+        self.app = app
+        self.title("Cuentas y símbolos")
+        self.configure(bg=C_BG)
+        self.geometry("1080x720")
+        self.transient(app)
+        self.identity: dict[str, Any] | None = None
+        self.names: list[str] = []
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.choices: dict[str, str] = {}
+
+        top = ttk.Frame(self, padding=(14, 12, 14, 4))
+        top.pack(fill="x")
+        ttk.Label(top, text="Un mismo conjunto de bots sirve para varias cuentas: cada bot recuerda qué símbolo "
+                            "usa en cada cuenta (en otro bróker puede llamarse distinto: US500 = SPX500, "
+                            "XAUUSD = GOLD, EURUSD.a…). Detenga los bots antes de cambiar de cuenta en MT5.",
+                  style="Muted.TLabel", wraplength=1040, justify="left").pack(anchor="w")
+        head = ttk.Frame(top)
+        head.pack(fill="x", pady=(10, 0))
+        ttk.Label(head, text="Cuenta conectada en MT5:", font=F_BOLD).pack(side="left")
+        self.lbl_account = ttk.Label(head, text="comprobando…")
+        self.lbl_account.pack(side="left", padx=8)
+        name_row = ttk.Frame(top)
+        name_row.pack(fill="x", pady=(6, 0))
+        ttk.Label(name_row, text="Nombre para esta cuenta:").pack(side="left")
+        self.account_name = tk.StringVar()
+        ttk.Entry(name_row, textvariable=self.account_name, width=34).pack(side="left", padx=8)
+
+        mid = ttk.Frame(self, padding=(14, 8, 14, 4))
+        mid.pack(fill="both", expand=True)
+        ttk.Label(mid, text="Símbolos de sus bots en esta cuenta", font=F_SUB).pack(anchor="w")
+        self.tree = make_tree(mid, [
+            ("bot", "Bot", 110, "w"), ("before", "Símbolo actual", 110, "w"), ("after", "En esta cuenta", 120, "w"),
+            ("state", "Estado", 170, "w"), ("how", "Cómo se encontró", 320, "w"),
+            ("spread", "Spread actual", 95, "e"), ("max", "Spread máx.", 90, "e")], height=10)
+        self.tree.frame.pack(fill="both", expand=True, pady=(4, 0))
+        self.tree.bind("<Double-Button-1>", self._choose)
+        opts = ttk.Frame(mid)
+        opts.pack(fill="x", pady=(6, 0))
+        self.recalc = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opts, text="En cuentas nuevas para el bot, calcular el spread máximo con el spread actual "
+                                   "(×2,5)", variable=self.recalc, command=self._render).pack(side="left")
+        btns = ttk.Frame(mid)
+        btns.pack(fill="x", pady=(8, 0))
+        self.btn_apply = ttk.Button(btns, text="Aplicar a los bots", style="Accent.TButton", command=self.apply,
+                                    state="disabled")
+        self.btn_apply.pack(side="left")
+        ttk.Button(btns, text="Volver a comprobar", command=self.load).pack(side="left", padx=8)
+        self.status = ttk.Label(btns, text="", style="Muted.TLabel")
+        self.status.pack(side="left", padx=6)
+
+        low = ttk.Frame(self, padding=(14, 8, 14, 12))
+        low.pack(fill="x")
+        ttk.Label(low, text="Cuentas registradas", font=F_SUB).pack(anchor="w")
+        self.acc_tree = make_tree(low, [
+            ("name", "Nombre", 200, "w"), ("login", "Cuenta", 90, "e"), ("server", "Servidor", 170, "w"),
+            ("company", "Bróker", 170, "w"), ("kind", "Tipo", 60, "center"), ("bots", "Bots adaptados", 100, "e"),
+            ("seen", "Último uso", 130, "w")], height=4)
+        self.acc_tree.frame.pack(fill="x", pady=(4, 0))
+        arow = ttk.Frame(low)
+        arow.pack(fill="x", pady=(6, 0))
+        ttk.Button(arow, text="Renombrar…", command=self.rename).pack(side="left")
+        ttk.Button(arow, text="Quitar de la lista", command=self.remove).pack(side="left", padx=8)
+        ttk.Label(arow, text="Agregar otra cuenta: inicie sesión en ella en MetaTrader 5 (Archivo > Conectarse a "
+                             "una cuenta), pulse 'Volver a comprobar' y luego 'Aplicar a los bots'.",
+                  style="Muted.TLabel", wraplength=640, justify="left").pack(side="left", padx=12)
+        ttk.Button(arow, text="Cerrar", command=self.destroy).pack(side="right")
+        self._render_accounts()
+        self.load()
+
+    # ----------------------------------------------------------------- datos
+    def load(self) -> None:
+        """Lee la cuenta conectada y calcula el símbolo de cada bot en ella (en un hilo)."""
+        import accounts
+
+        self.status.configure(text="Conectando con MT5…")
+        self.btn_apply.configure(state="disabled")
+        profiles = {n: c for n in list_profiles() if (c := profile_config(n))}
+
+        def task(mt5c: Any) -> dict[str, Any]:
+            ident = mt5c.account_identity()
+            if not ident:
+                return {"ok": False, "error": "MT5 no devolvió los datos de la cuenta."}
+            names = mt5c.tradable_symbol_names()
+            rows: dict[str, dict[str, Any]] = {}
+            spreads: dict[str, float | None] = {}
+            for name, cfg in profiles.items():
+                plan = accounts.plan_profile(cfg, ident, names)
+                for sym in [plan["target"]] + plan["candidates"][:4]:
+                    if sym and sym not in spreads:
+                        sp = mt5c.get_spread(sym) if mt5c.ensure_symbol(sym) else float("nan")
+                        spreads[sym] = None if sp != sp else sp
+                rows[name] = {"cfg": cfg, "plan": plan}
+            return {"identity": ident, "names": names, "rows": rows, "spreads": spreads}
+
+        def done(res: dict[str, Any]) -> None:
+            if not self.winfo_exists():
+                return
+            if not res.get("ok"):
+                self.lbl_account.configure(text=res.get("error", "Error"), foreground=C_RED)
+                self.status.configure(text="")
+                return
+            self.identity, self.names = res["identity"], res["names"]
+            self.rows, self.spreads, self.choices = res["rows"], res["spreads"], {}
+            ident = self.identity
+            known = accounts.load_accounts(BASE_DIR).get(ident["key"])
+            self.account_name.set((known or {}).get("name") or accounts.default_name(ident))
+            kind = "DEMO" if ident["demo"] else "REAL"
+            self.lbl_account.configure(
+                text=f"{ident['login']} · {ident['server']} · {ident['company']} · {kind} · {ident['currency']}"
+                     + ("" if known else "   (cuenta nueva)"),
+                foreground=C_RED if not ident["demo"] else C_TEXT)
+            self.status.configure(text=f"{len(self.names)} símbolos operables en esta cuenta.")
+            self.btn_apply.configure(state="normal")
+            self._render()
+            self._render_accounts()
+
+        self.app.run_mt5(READ_ONLY_DEMO, self.app._gcfg().get("terminal_path") or None, task, done)
+
+    def _proposal(self, name: str) -> tuple[str | None, str, str, float | None, float]:
+        """(símbolo propuesto, clave de estado, explicación, spread actual, spread máx.) de un bot."""
+        plan = self.rows[name]["plan"]
+        if name in self.choices:
+            target = self.choices[name] or None
+            state, how = ("manual", "elegido en esta ventana") if target else ("no_disponible", "marcado a mano")
+        else:
+            target = plan["target"]
+            state = "actual" if plan["source"] == "actual" else plan["status"]
+            how = plan["how"]
+        spread = self.spreads.get(target) if target else None
+        new_account = plan["source"] in ("auto",) or name in self.choices
+        max_spread = float(plan["max_spread"])
+        if target and spread and self.recalc.get() and new_account:
+            max_spread = round_sig(spread * 2.5)
+        return target, state, how, spread, max_spread
+
+    def _render(self) -> None:
+        tree = self.tree
+        tree.delete(*tree.get_children())
+        for name in sorted(self.rows):
+            cfg = self.rows[name]["cfg"]
+            target, state, how, spread, max_spread = self._proposal(name)
+            text, tag = self.STATE_TEXT.get(state, (state, "info"))
+            if state == "actual" and not target:
+                text, tag = "No disponible (desactivado)", "idle"
+            elif target and spread and spread > max_spread:
+                text, tag = "Spread actual > máximo: revisar", "warn"
+            tree.insert("", "end", iid=name, tags=(tag,), values=(
+                name, cfg["symbol"], target or "—", text, how,
+                f"{spread:g}" if spread else "—", f"{max_spread:g}"))
+
+    def _render_accounts(self) -> None:
+        import accounts
+
+        current = (self.identity or {}).get("key")
+        counts: dict[str, int] = {}
+        for n in list_profiles():
+            cfg = profile_config(n) or {}
+            for key in set((cfg.get("symbol_map") or {})) | {cfg.get("account") or ""}:
+                counts[key] = counts.get(key, 0) + 1
+        self.acc_tree.delete(*self.acc_tree.get_children())
+        for key, rec in sorted(accounts.load_accounts(BASE_DIR).items(),
+                               key=lambda kv: str(kv[1].get("last_seen", "")), reverse=True):
+            self.acc_tree.insert("", "end", iid=key, tags=("ok" if key == current else "",), values=(
+                rec.get("name", key) + ("  (conectada)" if key == current else ""), rec.get("login", ""),
+                rec.get("server", ""), rec.get("company", ""), "demo" if rec.get("demo") else "REAL",
+                counts.get(key, 0), str(rec.get("last_seen", "")).replace("T", " ")[:16]))
+
+    # ---------------------------------------------------------------- acciones
+    def _choose(self, event: tk.Event) -> None:
+        name = self.tree.identify_row(event.y)
+        if not name or name not in self.rows:
+            return
+        row = self.rows[name]
+
+        def chosen(symbol: str) -> None:
+            self.choices[name] = symbol
+            if symbol and symbol not in self.spreads:
+                self.spreads[symbol] = None
+            self._render()
+
+        SymbolChooser(self, name, row["cfg"]["symbol"], row["plan"]["candidates"], self.names, chosen)
+
+    def apply(self) -> None:
+        import accounts
+
+        if not self.identity:
+            return
+        running = [n for n, bp in self.app.procs.items() if bp.running]
+        if running:
+            messagebox.showwarning("Cuentas y símbolos", f"Detenga primero los bots en marcha ({', '.join(running)}): "
+                                   "'Detener todos' en la pestaña Operación.", parent=self)
+            return
+        ident = self.identity
+        accounts.register_account(ident, BASE_DIR, name=self.account_name.get())
+        changed, disabled, pending, errors = [], [], [], []
+        for name in sorted(self.rows):
+            cfg = self.rows[name]["cfg"]
+            target, state, _how, _spread, max_spread = self._proposal(name)
+            if state == "actual":
+                continue
+            if state == "ambiguo":
+                pending.append(f"{name} ({cfg['symbol']}): elija uno de {', '.join(self.rows[name]['plan']['candidates'][:4])}")
+                continue
+            enabled = self.rows[name]["plan"]["enabled"] if state != "manual" else True
+            new = accounts.adapted_profile(cfg, ident, target, max_spread, enabled)
+            try:
+                accounts.update_profile_file(config_path_for(name), new)
+            except (ValueError, OSError) as exc:
+                errors.append(f"{name}: {exc}")
+                continue
+            if target:
+                changed.append(f"{name}: {cfg['symbol']} → {target}" if target != cfg["symbol"] else f"{name}: {target}")
+            else:
+                disabled.append(f"{name} ({cfg['symbol']})")
+        self.app._refresh_table()
+        lines = []
+        if changed:
+            lines.append("Adaptados a esta cuenta:\n  " + "\n  ".join(changed))
+        if disabled:
+            lines.append("Desactivados (no existen en esta cuenta; se reactivan al volver a la anterior):\n  "
+                         + "\n  ".join(disabled))
+        if pending:
+            lines.append("Sin cambiar, falta elegir el símbolo (doble clic en la fila):\n  " + "\n  ".join(pending))
+        if errors:
+            lines.append("Con error:\n  " + "\n  ".join(errors))
+        if changed:
+            lines.append("Si cambió de bróker, cada bot buscará parámetros nuevos con los datos de esta cuenta "
+                         "al iniciarse.")
+        messagebox.showinfo("Cuentas y símbolos", "\n\n".join(lines) or "Todo estaba ya adaptado a esta cuenta.",
+                            parent=self)
+        self.load()
+
+    def _selected_account(self) -> str | None:
+        sel = self.acc_tree.selection()
+        if not sel:
+            messagebox.showinfo("Cuentas", "Seleccione una cuenta de la lista.", parent=self)
+            return None
+        return sel[0]
+
+    def rename(self) -> None:
+        import accounts
+        from tkinter import simpledialog
+
+        key = self._selected_account()
+        if not key:
+            return
+        name = simpledialog.askstring("Renombrar cuenta", "Nuevo nombre:", parent=self,
+                                      initialvalue=accounts.account_name(key, BASE_DIR))
+        if name and accounts.rename_account(key, name, BASE_DIR):
+            if self.identity and key == self.identity["key"]:
+                self.account_name.set(name.strip())
+            self._render_accounts()
+
+    def remove(self) -> None:
+        import accounts
+
+        key = self._selected_account()
+        if not key:
+            return
+        if self.identity and key == self.identity["key"]:
+            messagebox.showinfo("Cuentas", "Es la cuenta conectada ahora: se volvería a registrar al usarla.",
+                                parent=self)
+            return
+        if messagebox.askyesno("Quitar cuenta", f"¿Quitar '{accounts.account_name(key, BASE_DIR)}' de la lista?\n\n"
+                               "Los bots conservan lo que recordaban de ella: si vuelve a usarla, se recupera.",
+                               parent=self):
+            accounts.remove_account(key, BASE_DIR)
+            self._render_accounts()
+
+
 # ---------------------------------------------------------------------------
 # Ventana principal
 # ---------------------------------------------------------------------------
@@ -1826,6 +2166,10 @@ class ControlCenter(tk.Tk):
                    command=self.emergency_close).pack(side="right")
         diag = ttk.Button(actions, text="Diagnóstico…", command=self.open_diagnostics)
         diag.pack(side="right", padx=8)
+        acc_btn = ttk.Button(actions, text="Cuentas…", command=self.open_accounts)
+        acc_btn.pack(side="right", padx=(0, 8))
+        Tooltip(acc_btn, "Cuentas y símbolos: adapta los bots a la cuenta conectada en MT5 (en otro bróker el "
+                         "símbolo puede llamarse distinto) y administra las cuentas registradas")
         chart_btn = ttk.Button(actions, text="Gráfico…", command=self.open_chart)
         chart_btn.pack(side="right")
         Tooltip(chart_btn, "Velas del símbolo seleccionado con las líneas de su estrategia, las operaciones "
@@ -2597,9 +2941,15 @@ class ControlCenter(tk.Tk):
         acc = (fresh[-1]["account"] if fresh else None) or self.last_account
         g = self._gcfg()
         if acc:
+            name = str(acc.get("name") or "")
+            if acc.get("demo") is False:
+                second = (f"{name} · cuenta REAL".strip(" ·"), C_RED)
+            elif name:
+                second = f"{name} · demo" if acc.get("demo") else name
+            else:
+                second = "Solo cuenta DEMO" if g.get("require_demo") else ("Permite cuenta REAL", C_RED)
             self.card_account.set(f"{acc.get('equity', 0):,.2f}", C_TEXT,
-                                  f"Equity · balance {acc.get('balance', 0):,.2f}",
-                                  "Solo cuenta DEMO" if g.get("require_demo") else ("Permite cuenta REAL", C_RED))
+                                  f"Equity · balance {acc.get('balance', 0):,.2f}", second)
         else:
             self.card_account.set("—", C_MUTED, "Se muestra con un bot en marcha",
                                   "o con 'Probar conexión MT5'")
@@ -2828,6 +3178,15 @@ class ControlCenter(tk.Tk):
             messagebox.showinfo("Gráfico", "Seleccione un símbolo en la tabla.", parent=self)
             return
         ChartWindow(self, name)
+
+    def open_accounts(self) -> None:
+        """Abre (o trae al frente) la ventana 'Cuentas y símbolos'."""
+        dlg = getattr(self, "_accounts", None)
+        if dlg is not None and dlg.winfo_exists():
+            dlg.lift()
+            dlg.load()
+            return
+        self._accounts = AccountsDialog(self)
 
     def open_diagnostics(self) -> None:
         """Abre (o reutiliza) la ventana de diagnóstico y lanza la comprobación."""

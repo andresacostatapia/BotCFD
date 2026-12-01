@@ -33,6 +33,7 @@ BACKUP_DIRNAME = "backups"
 #: Archivos incluidos (rutas relativas a la carpeta del bot, con "/").
 PATTERNS: tuple[str, ...] = (
     "global_config.json",
+    "accounts.json",
     "risk_config.json",
     "risk_config_*.json",
     "evolved_params.json",

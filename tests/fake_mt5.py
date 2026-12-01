@@ -40,6 +40,7 @@ class FakeMT5:
         self.orders: list[dict[str, Any]] = []
         self.positions: list[SimpleNamespace] = []
         self.balance = self.equity = 10_000.0
+        self.login, self.server, self.company = 123, "Fake-Demo", "Fake Broker"
         self.deals: list[SimpleNamespace] = []
 
     # --- conexión
@@ -57,7 +58,7 @@ class FakeMT5:
         return (0, "ok")
 
     def account_info(self) -> SimpleNamespace:
-        return SimpleNamespace(login=123, server="Fake-Demo", balance=self.balance,
+        return SimpleNamespace(login=self.login, server=self.server, company=self.company, balance=self.balance,
                                equity=self.equity, currency="USD", trade_mode=self.trade_mode)
 
     def terminal_info(self) -> SimpleNamespace | None:

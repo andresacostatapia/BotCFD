@@ -430,6 +430,24 @@ def get_account_login() -> int | None:
     return int(info.login) if info is not None else None
 
 
+def account_identity() -> dict[str, Any] | None:
+    """Cuenta conectada: key ('login@servidor'), login, server, company, currency, demo. None si no hay."""
+    m = _require_mt5()
+    info = m.account_info()
+    if info is None:
+        return None
+    import accounts
+
+    return accounts.identity_from_info(info, getattr(m, "ACCOUNT_TRADE_MODE_DEMO", 0))
+
+
+def tradable_symbol_names() -> list[str]:
+    """Nombres de los símbolos operables del bróker conectado."""
+    m = _require_mt5()
+    disabled = getattr(m, "SYMBOL_TRADE_MODE_DISABLED", 0)
+    return [s.name for s in (m.symbols_get() or ()) if getattr(s, "trade_mode", 4) != disabled]
+
+
 def get_server_time(symbol: str) -> int | None:
     """Hora actual del servidor (epoch, en la zona del servidor) según el último tick."""
     tick = get_tick(symbol)

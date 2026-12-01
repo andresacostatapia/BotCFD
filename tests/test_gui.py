@@ -138,3 +138,48 @@ def test_apply_theme_recolors_live_widgets(monkeypatch) -> None:
     finally:
         bot_gui.set_palette("claro")
         app.destroy()
+
+
+def test_accounts_dialog_adapts_profiles(tmp_path, monkeypatch) -> None:
+    """'Cuentas y símbolos…': propone el equivalente en otro bróker y lo guarda en el perfil."""
+    import json
+    import tkinter as tk
+    from types import SimpleNamespace
+
+    import accounts
+    import bot_common
+
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("sin pantalla")
+    root.destroy()
+    path = tmp_path / "risk_config_us500.json"
+    cfg = {**bot_common.DEFAULT_CONFIG, "symbol": "US500", "max_spread": 1.5, "magic": 5,
+           "account": "111@Pepperstone-Demo"}
+    path.write_text(json.dumps({k: cfg[k] for k in bot_common.PROFILE_KEYS}), encoding="utf-8")
+    ident = {"key": "222@NextTrade-Live", "login": 222, "server": "NextTrade-Live", "company": "NextTrade",
+             "currency": "USD", "demo": False}
+    fake = SimpleNamespace(account_identity=lambda: ident, tradable_symbol_names=lambda: ["SPX500", "EURUSD"],
+                           ensure_symbol=lambda s: True, get_spread=lambda s: 0.4)
+    monkeypatch.setattr(bot_gui, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(bot_gui, "list_profiles", lambda: ["us500"])
+    monkeypatch.setattr(bot_gui, "config_path_for", lambda name: path)
+    monkeypatch.setattr(bot_gui, "profile_config", lambda name: bot_common.load_config(path))
+    msgs: list[str] = []
+    monkeypatch.setattr(bot_gui.messagebox, "showinfo", lambda *a, **k: msgs.append(a[1]))
+    app = bot_gui.ControlCenter()
+    try:
+        app.run_mt5 = lambda req, term, task, done: done({"ok": True, **task(fake)})
+        app.open_accounts()
+        dlg = app._accounts
+        assert dlg.tree.item("us500")["values"][2] == "SPX500"
+        dlg.apply()
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["symbol"] == "SPX500" and saved["account"] == ident["key"]
+        assert saved["max_spread"] == 1.0                       # 0,4 x 2,5 (cuenta nueva para el bot)
+        assert saved["symbol_map"]["111@Pepperstone-Demo"]["symbol"] == "US500"
+        assert "US500 → SPX500" in msgs[-1]
+        assert ident["key"] in accounts.load_accounts(tmp_path)
+    finally:
+        app.destroy()

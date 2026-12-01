@@ -135,6 +135,30 @@ OPTIONAL_EVOLUTION_KEYS: tuple[str, ...] = (
 )
 
 
+class AccountChanged(Exception):
+    """En MT5 se cambió de cuenta con el bot en marcha."""
+
+
+def adapt_profile_to_account(config: dict[str, Any], identity: dict[str, Any],
+                             config_path: Path) -> tuple[dict[str, Any], str]:
+    """
+    Adapta el perfil a la cuenta conectada (mapeo de símbolos entre brókers): registra la
+    cuenta y, si el símbolo del perfil no es el de esta cuenta, adopta la equivalencia
+    guardada o la única equivalente segura, y lo guarda en el perfil.
+
+    :returns: (configuración, aviso para el usuario o "")
+    :raises ValueError: si el símbolo no existe o es ambiguo en esta cuenta.
+    """
+    import accounts
+
+    accounts.register_account(identity, Path(config_path).parent)
+    new, message = accounts.adapt_for_bot(config, identity, mt5c.tradable_symbol_names())
+    if new is None:
+        return config, ""
+    accounts.update_profile_file(Path(config_path), new)
+    return load_config(config_path), message
+
+
 def config_fingerprint(config: dict[str, Any]) -> str:
     """Huella corta de las claves de ``EVOLUTION_KEYS`` (para saber si se puede reutilizar)."""
     from bot_common import DEFAULT_CONFIG
@@ -364,6 +388,9 @@ class TradingBot:
         self._deals_time = 0.0
         self.day_state = DayState(config_path.parent / "logs" / "day_state.json")
         self.login: int | None = None
+        self.identity: dict[str, Any] | None = None   # cuenta con la que arrancó (ver check_account)
+        self.broker: str = ""                         # bróker de esa cuenta (los parámetros son por bróker)
+        self.broker_switched = False                  # el perfil venía de una cuenta de otro bróker
         self.day_start_server_time: int | None = None
         self.bots_pnl: tuple[float, float] | None = None  # (cerrado hoy, flotante) si scope=bots
         self.registry = TradeRegistry(config_path.parent / "logs" / f"trades_{self.paths.name}.json")
@@ -697,6 +724,10 @@ class TradingBot:
         saved = read_json(self.paths.evolved) or {}
         if not saved.get("accepted") or not saved.get("params"):
             return False
+        if not self._same_broker(saved):
+            logger.info("Los parámetros guardados son de otro bróker (%s): se busca de nuevo con los datos "
+                        "de esta cuenta.", saved.get("broker") or "anterior")
+            return False
         if saved.get("fingerprint") != config_fingerprint(self.config):
             logger.info("La configuración cambió desde la última evolución: se busca de nuevo.")
             return False
@@ -732,7 +763,7 @@ class TradingBot:
         (logs/evolution_history_<perfil>.jsonl).
         """
         saved = read_json(self.paths.evolved) or {}
-        if saved.get("accepted") and saved.get("params"):
+        if saved.get("accepted") and saved.get("params") and self._same_broker(saved):
             return saved
         try:
             lines = self.paths.history.read_text(encoding="utf-8").splitlines()
@@ -743,7 +774,7 @@ class TradingBot:
                 rec = json.loads(line)
             except ValueError:
                 continue
-            if rec.get("accepted") and rec.get("params"):
+            if rec.get("accepted") and rec.get("params") and self._same_broker(rec):
                 return {"accepted": True, "params": rec["params"], "strategy": rec.get("strategy"),
                         "symbol": rec.get("symbol"), "timeframe": rec.get("timeframe"),
                         "timestamp": rec.get("timestamp"), "reason": rec.get("reason", ""),
@@ -751,6 +782,15 @@ class TradingBot:
                         "out_of_sample": {"profit_factor": rec.get("pf_oos"), "trades": rec.get("trades_oos")},
                         "from_history": True}
         return None
+
+    def _same_broker(self, record: dict[str, Any]) -> bool:
+        """True si unos parámetros guardados se obtuvieron con datos del bróker actual."""
+        saved = str(record.get("broker") or "")
+        if not self.broker:
+            return True
+        if saved:
+            return saved == self.broker
+        return not self.broker_switched   # sin marca (versiones anteriores): solo si no se cambió de bróker
 
     def load_champion(self) -> bool:
         """
@@ -816,6 +856,8 @@ class TradingBot:
             **result,
             "configured_strategy": self.config.get("strategy"),
             "fingerprint": config_fingerprint(self.config),
+            "broker": self.broker,
+            "account": (self.identity or {}).get("key", ""),
             "evolved_at_epoch": time.time(),
             "params_since_ts": self.params_since_ts,
             "adopted_at_epoch": self.params_adopted_at,
@@ -835,6 +877,7 @@ class TradingBot:
             "trades_is": (result.get("in_sample") or {}).get("trades"),
             "pf_oos": (result.get("out_of_sample") or {}).get("profit_factor"),
             "trades_oos": (result.get("out_of_sample") or {}).get("trades"),
+            "broker": self.broker,
         }
         self.status.persistent["evolution"] = summary
         try:
@@ -985,6 +1028,33 @@ class TradingBot:
             terminal_path=self.config.get("terminal_path") or None,
         )
 
+    def _account_name(self) -> str:
+        """Nombre de la cuenta (el que el usuario le dio en 'Cuentas y símbolos…')."""
+        if not self.identity:
+            return ""
+        if not getattr(self, "_account_label", ""):
+            import accounts
+
+            self._account_label = accounts.account_name(self.identity["key"], self.paths.config.parent)
+        return self._account_label
+
+    def check_account(self) -> None:
+        """
+        Si en MT5 se cambió de cuenta con el bot en marcha, lo detiene (``AccountChanged``):
+        seguir operaría en otra cuenta, con otro saldo y quizá otro bróker, sin avisar.
+        """
+        if not self.identity:
+            return
+        try:
+            now = mt5c.account_identity()
+        except Exception:  # noqa: BLE001 - sin datos de cuenta: se comprueba en el próximo ciclo
+            return
+        if now and now["key"] != self.identity["key"]:
+            raise AccountChanged(
+                f"MT5 cambió de cuenta (de {self.identity['login']} {self.identity['server']} a "
+                f"{now['login']} {now['server']}): bot detenido. Las posiciones de la cuenta anterior "
+                "siguen abiertas con su SL/TP. Adapte los bots en 'Cuentas y símbolos…' y vuelva a iniciarlos.")
+
     # ----------------------------------------------------------- mensajes
     def heartbeat(self, message: str) -> None:
         """Mensaje de espera periódico (cada ``heartbeat_seconds``; 0 = desactivado)."""
@@ -1046,6 +1116,7 @@ class TradingBot:
         if not self.ensure_connection():
             self.heartbeat("sin conexión con MT5; se reintentará en el próximo ciclo")
             return
+        self.check_account()
         self.check_new_day()
 
         cfg = self.config
@@ -1732,6 +1803,7 @@ class TradingBot:
         """
         if not mt5c.is_connected():
             return
+        self.check_account()  # antes de leer posiciones: con otra cuenta serían las de esa cuenta
         try:
             positions = mt5c.get_positions(self.config["symbol"], int(self.config["magic"]))
             self.last_positions = positions
@@ -1769,7 +1841,10 @@ class TradingBot:
             st = self.risk.status()
             # Se conservan en el estado final (al detenerse) para que la ventana los siga mostrando.
             if account is not None:
-                self.status.persistent["account"] = {"balance": account.balance, "equity": account.equity}
+                ident = self.identity or {}
+                self.status.persistent["account"] = {"balance": account.balance, "equity": account.equity,
+                                                     "key": ident.get("key", ""), "demo": ident.get("demo"),
+                                                     "name": self._account_name()}
             self.status.persistent["deals"] = self._deals
             self.status.write(
                 phase,
@@ -1884,12 +1959,34 @@ def main(argv: list[str] | None = None) -> int:
         ):
             exit_code, final_message = EXIT_CONNECTION, "no se pudo conectar con MetaTrader 5"
             return exit_code
+        # 2b) Cuenta conectada: adaptar el símbolo del perfil a este bróker (mapeo de símbolos)
+        identity = mt5c.account_identity()
+        account_msg, previous_account = "", str(config.get("account") or "")
+        if identity:
+            try:
+                config, account_msg = adapt_profile_to_account(config, identity, args.config)
+            except ValueError as exc:
+                logger.error("%s", exc)
+                exit_code, final_message = EXIT_CONFIG, str(exc)
+                return exit_code
+            if account_msg:
+                logger.warning("%s", account_msg)
+                status.write("conectando", account_msg, symbol=config["symbol"], timeframe=config["timeframe"])
         if not mt5c.ensure_symbol(config["symbol"]):
             exit_code, final_message = EXIT_CONFIG, f"símbolo '{config['symbol']}' no encontrado"
             return exit_code
 
         # 3) RiskManager + reset diario
         bot = TradingBot(config, args.config, dry_run=args.dry_run, status=status)
+        if identity:
+            import accounts
+
+            bot.identity, bot.broker = identity, str(identity.get("company") or "")
+            if previous_account and previous_account != identity["key"]:
+                before = accounts.load_accounts(args.config.parent).get(previous_account) or {}
+                bot.broker_switched = str(before.get("company") or "") != bot.broker
+            if account_msg:
+                bot.notifier.send(account_msg)
         if not bot.start_day():
             exit_code, final_message = EXIT_CONNECTION, "no se pudo leer el balance de la cuenta"
             return exit_code
@@ -1921,6 +2018,13 @@ def main(argv: list[str] | None = None) -> int:
         exit_code, final_message = EXIT_OK, "detenido por el usuario"
         return exit_code
 
+    except AccountChanged as exc:
+        # Sin cierre de seguridad: las posiciones abiertas son de la otra cuenta.
+        logger.error("%s", exc)
+        exit_code, final_message = EXIT_CONFIG, str(exc)
+        if bot is not None:
+            bot.notifier.send(f"BOT DETENIDO: {exc}")
+        return exit_code
     except KeyboardInterrupt:
         logger.info("Ctrl+C recibido: deteniendo el bot de forma limpia.")
         exit_code, final_message = EXIT_OK, "detenido con Ctrl+C"

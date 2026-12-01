@@ -51,7 +51,7 @@ VALID_ASSET_CLASSES: tuple[str, ...] = ("auto", "forex", "indice", "materia", "c
 PROFILE_KEYS: tuple[str, ...] = (
     "symbol", "timeframe", "strategy", "max_spread", "magic", "enabled", "simulation",
     "asset_class", "session_hours", "avoid_open_minutes", "flat_before_close_minutes",
-    "long_only", "commission_override", "exit_override",
+    "long_only", "commission_override", "exit_override", "account", "symbol_map",
 )
 
 #: Valores que el modo acciones usa cuando el perfil los deja en automático (-1).
@@ -204,6 +204,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "run_trigger": 0.8,               # dejar correr: fracción del TP alcanzada para ampliarlo (si no se evoluciona)
     "run_extend_atr": 1.0,            # dejar correr: ampliación del TP en ATR (si no se evoluciona)
     "exit_override": "",              # (por símbolo) gestión de la salida propia; "" = la general
+    "account": "",                    # (por símbolo) cuenta 'login@servidor' a la que está adaptado
+    "symbol_map": {},                 # (por símbolo) {cuenta: {symbol, max_spread, enabled}} de cada cuenta
     # --- Avanzadas: ejecución ---
     "atr_period": 14,
     "sl_atr_mult": 1.5,
@@ -348,7 +350,14 @@ def save_profile(data: dict[str, Any], path: Path) -> Path:
     """Guarda SOLO las claves propias del símbolo (PROFILE_KEYS) en su risk_config*.json."""
     path = Path(path)
     own = {k: data[k] for k in PROFILE_KEYS if k in data}
-    merged = {**load_global_config(path.parent), **own}
+    # Se conservan las claves del perfil que ``data`` no trae (p. ej. las equivalencias por cuenta
+    # al guardar desde 'Editar…').
+    try:
+        existing = _read_dict(path) if path.exists() else {}
+    except ValueError:  # archivo dañado: se reescribe con lo que se guarda ahora
+        existing = {}
+    kept = {k: existing[k] for k in PROFILE_KEYS if k in existing and k not in own}
+    merged = {**load_global_config(path.parent), **kept, **own}
     errors = validate_config(merged)
     if errors:
         raise ValueError("Configuración inválida:\n  - " + "\n  - ".join(errors))
@@ -484,6 +493,13 @@ def validate_config(config: dict[str, Any]) -> list[str]:
         errors.append(f"'exit_management' debe ser uno de {VALID_EXIT_MODES}")
     if config.get("exit_override", "") not in ("",) + VALID_EXIT_MODES:
         errors.append(f"'exit_override' debe estar vacío o ser uno de {VALID_EXIT_MODES}")
+    if not isinstance(config.get("account", ""), str):
+        errors.append("'account' debe ser texto ('login@servidor' o vacío)")
+    smap = config.get("symbol_map", {})
+    if not isinstance(smap, dict) or not all(
+            isinstance(k, str) and isinstance(v, dict) and isinstance(v.get("symbol", ""), str)
+            for k, v in smap.items()):
+        errors.append("'symbol_map' debe ser {cuenta: {symbol, max_spread, enabled}}")
     if not isinstance(config.get("exit_on_opposite", False), bool):
         errors.append("'exit_on_opposite' debe ser true/false")
     elb = config.get("exit_if_losing_bars", 0)
