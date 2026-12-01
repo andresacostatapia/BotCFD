@@ -144,12 +144,24 @@ def apply_frequency_rule(results: list[dict[str, Any]], min_per_week: float) -> 
     return count
 
 
+_TF_SECONDS = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600, "H4": 14400}
+
+
+def _elapsed_seconds(since: str | None, now: str) -> float:
+    """Segundos entre dos fechas ISO (infinito si falta o no se puede leer la primera)."""
+    try:
+        return (datetime.fromisoformat(now) - datetime.fromisoformat(str(since))).total_seconds()
+    except (TypeError, ValueError):
+        return float("inf")
+
+
 def update_state(state: dict[str, Any], results: list[dict[str, Any]], confirmations: int,
                  exclude: set[str], now: str) -> tuple[dict[str, Any], list[str]]:
     """
     Actualiza candidatos y propuestas con los resultados de una exploración.
 
-    Aceptada -> racha + 1; rechazada -> se elimina (la racha vuelve a cero).
+    Aceptada -> racha + 1 (si desde la última confirmación se cerró al menos una vela de su
+    timeframe; si no, solo se actualizan sus números); rechazada -> se elimina.
     Es propuesta si su racha >= ``confirmations``. Devuelve (estado, claves nuevas propuestas).
     """
     candidates: dict[str, Any] = dict(state.get("candidates") or {})
@@ -162,8 +174,15 @@ def update_state(state: dict[str, Any], results: list[dict[str, Any]], confirmat
             continue
         if r.get("accepted"):
             c = candidates.get(key) or {"first_seen": now, "streak": 0, "proposed": False}
+            streak = int(c.get("streak", 0))
+            # Una confirmación solo cuenta con datos nuevos: al menos una vela cerrada desde la anterior.
+            # Repetir la exploración enseguida actualiza los números pero no suma confirmaciones.
+            prev = c.get("last_confirmed") or c.get("last_seen")
+            if not streak or _elapsed_seconds(prev, now) >= _TF_SECONDS.get(str(r["timeframe"]).upper(), 3600):
+                streak += 1
+                c["last_confirmed"] = now
             c.update(symbol=r["symbol"], timeframe=r["timeframe"], strategy=r["strategy"],
-                     streak=int(c.get("streak", 0)) + 1, last_seen=now,
+                     streak=streak, last_seen=now,
                      last={k: r.get(k) for k in ("pf_oos", "trades_oos", "pf_is", "windows",
                                                  "win_rate_oos", "spread", "params", "reason",
                                                  "asset_class", "long_only", "session_hours",

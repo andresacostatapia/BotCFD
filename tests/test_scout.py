@@ -177,3 +177,15 @@ def test_scan_once_reports_stop(monkeypatch, tmp_path, synthetic_ohlc: pd.DataFr
     summary = scout.scan_once(cfg, tmp_path, stop=lambda: True)
     assert summary["stopped"] and summary["combinations"] == 0
     assert "Exploración detenida" in capsys.readouterr().out
+
+
+def test_confirmation_needs_a_new_bar() -> None:
+    """Repetir la exploración enseguida (mismos datos) no cuenta como segunda confirmación."""
+    st, _ = scout.update_state({}, [_r("EURUSD", True)], 2, set(), "2026-12-01T17:52:00")
+    st, new = scout.update_state(st, [_r("EURUSD", True)], 2, set(), "2026-12-01T18:05:00")   # 13 min (H1)
+    assert new == [] and st["candidates"]["EURUSD|H1|ruptura"]["streak"] == 1
+    st, new = scout.update_state(st, [_r("EURUSD", True)], 2, set(), "2026-12-01T18:53:00")   # >1 h
+    assert new == ["EURUSD|H1|ruptura"]
+    st, _ = scout.update_state({}, [_r("GBPUSD", True, tf="M15")], 2, set(), "2026-12-01T17:52:00")
+    st, new = scout.update_state(st, [_r("GBPUSD", True, tf="M15")], 2, set(), "2026-12-01T18:08:00")  # 16 min
+    assert new == ["GBPUSD|M15|ruptura"]
