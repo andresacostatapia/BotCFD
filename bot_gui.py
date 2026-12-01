@@ -2085,6 +2085,9 @@ class ControlCenter(tk.Tk):
 
         right = ttk.Frame(body, padding=(10, 0, 0, 0))
         right.pack(side="left", fill="both", expand=True)
+        # Resumen de la última exploración arriba, para que se vea aunque la ventana sea baja.
+        self.scout_summary = ttk.Label(right, text="", wraplength=860, justify="left")
+        self.scout_summary.pack(fill="x", pady=(0, 8))
         ttk.Label(right, text="Propuestas (confirmadas)", font=F_SUB).pack(anchor="w")
         self.scout_tree = make_tree(right, [
             ("symbol", "Símbolo", 90, "w"), ("tf", "TF", 45, "center"), ("strategy", "Estrategia", 100, "w"),
@@ -2106,8 +2109,6 @@ class ControlCenter(tk.Tk):
             ("pf_oos", "PF valid.", 70, "e"), ("trades", "Op. valid.", 70, "e"),
             ("streak", "Confirmaciones", 100, "center"), ("seen", "Última vez", 120, "w")], height=5)
         self.scout_watch.frame.pack(fill="both", expand=True, pady=(4, 0))
-        self.scout_summary = ttk.Label(right, text="", style="Muted.TLabel", wraplength=900)
-        self.scout_summary.pack(fill="x", pady=(6, 0))
 
     # =================================================== pestaña Estadísticas
     def _build_stats_tab(self) -> None:
