@@ -228,7 +228,8 @@ BASIC_GROUPS: list[tuple[str, list[Field]]] = [
         Field("evolve_sl_tp", "Evolucionar SL, TP y salida", "bool", "El algoritmo elige los multiplicadores de stop loss, take profit, break-even y trailing"),
     ]),
     ("Cuenta, inicio y avisos", [
-        Field("require_demo", "Solo cuenta DEMO", "bool", "Los bots no arrancan si la cuenta conectada no es demo"),
+        Field("require_demo", "Solo cuenta DEMO", "bool", "Los bots no arrancan si la cuenta conectada no es demo "
+              "(Laboratorio, Explorador y gráficos solo leen datos y funcionan con cualquier cuenta)"),
         Field("autostart_bots", "Iniciar símbolos activos al abrir", "bool", "Al abrir el Centro de control arranca los símbolos marcados como Activo"),
         Field("telegram_token", "Telegram: token del bot", "secret", "Opcional. Créelo con @BotFather en Telegram"),
         Field("telegram_chat_id", "Telegram: chat id", "str", "Opcional. Su id de chat (p. ej. con @userinfobot)"),
@@ -472,6 +473,12 @@ def symbol_matches(item: dict[str, Any], query: str) -> bool:
         if not any(opt in text for opt in options):
             return False
     return True
+
+
+# Las tareas que solo leen datos (lista de símbolos, gráfico, estadísticas, diagnóstico, spread)
+# nunca envían órdenes: funcionan también con una cuenta REAL aunque esté marcado "Solo cuenta DEMO".
+# Esa opción sigue impidiendo que los bots arranquen en una cuenta real.
+READ_ONLY_DEMO = False
 
 
 def with_mt5(require_demo: bool, terminal_path: str | None,
@@ -977,7 +984,7 @@ class ChartWindow(tk.Toplevel):
                 return
             self.set_data(res)
 
-        self.app.run_mt5(bool(g.get("require_demo")), g.get("terminal_path") or None, task, done)
+        self.app.run_mt5(READ_ONLY_DEMO, g.get("terminal_path") or None, task, done)
 
     def set_data(self, data: dict[str, Any]) -> None:
         self.data = data
@@ -1471,7 +1478,7 @@ class ProfileDialog(tk.Toplevel):
                 self.vars["max_spread"].set(f"{round_sig(sp * 2.5):g}")
                 self.status.configure(text=f"Spread actual {sp:g} -> máximo {round_sig(sp * 2.5):g}.", fg=C_GREEN)
 
-        self.app.run_mt5(bool(gcfg["require_demo"]), gcfg.get("terminal_path") or None, task, done)
+        self.app.run_mt5(READ_ONLY_DEMO, gcfg.get("terminal_path") or None, task, done)
 
     def _save(self) -> None:
         try:
@@ -1528,6 +1535,8 @@ class BotProcess:
     reported: bool = False
     restart: bool = False
     force_evolve: bool = False  # --force-evolve: no reutilizar los parámetros guardados
+    last_error: str = ""  # último mensaje de error recibido (se muestra si el proceso falla)
+    last_line: str = ""   # última línea de texto libre (p. ej. el final de un traceback)
 
     def start(self) -> None:
         """Lanza el proceso sin ventana de consola y empieza a leer su salida."""
@@ -1546,6 +1555,7 @@ class BotProcess:
         )
         self.stop_requested_at = None
         self.reported = False
+        self.last_error = self.last_line = ""
         threading.Thread(target=self._reader, daemon=True).start()
 
     def _reader(self) -> None:
@@ -2264,9 +2274,12 @@ class ControlCenter(tk.Tk):
         except ValueError:
             return dict(DEFAULT_CONFIG)
 
-    def with_symbol_list(self, callback: Callable[[list[dict[str, Any]]], None]) -> None:
-        """Llama a ``callback`` con la lista de símbolos del bróker (la carga la primera vez)."""
-        if self._symbol_list is not None:
+    def with_symbol_list(self, callback: Callable[[list[dict[str, Any]]], None], force: bool = False) -> None:
+        """
+        Llama a ``callback`` con la lista de símbolos del bróker (la carga la primera vez).
+        ``force`` la vuelve a leer (p. ej. tras cambiar de cuenta o de bróker en MT5).
+        """
+        if self._symbol_list is not None and not force:
             callback(self._symbol_list)
             return
         g = self._gcfg()
@@ -2281,7 +2294,7 @@ class ControlCenter(tk.Tk):
             self._symbol_list = res["symbols"]
             callback(self._symbol_list)
 
-        self.run_mt5(bool(g["require_demo"]), g.get("terminal_path") or None,
+        self.run_mt5(READ_ONLY_DEMO, g.get("terminal_path") or None,
                      lambda m: {"symbols": m.list_symbols()}, done)
 
     # ====================================================== tabla de símbolos
@@ -2850,7 +2863,7 @@ class ControlCenter(tk.Tk):
                 return
             dlg.show_report(res["report"], res["text"])
 
-        self.run_mt5(bool(g.get("require_demo")), g.get("terminal_path") or None, task, done)
+        self.run_mt5(READ_ONLY_DEMO, g.get("terminal_path") or None, task, done)
 
     def test_trade(self) -> None:
         """Abre una operación de PRUEBA (lote mínimo, solo DEMO) en el símbolo seleccionado."""
@@ -3174,6 +3187,8 @@ class ControlCenter(tk.Tk):
                     if info.get("total"):
                         self.lab_progress.configure(maximum=info["total"], value=info.get("done", 0))
                     self.lab_status.configure(text=info.get("message", ""))
+                    if info.get("stage") == "error":
+                        bp.last_error = info.get("message", "")
                 elif line.startswith("LAB_RESULT "):
                     res = read_json_line(line[len("LAB_RESULT "):])
                     if res:
@@ -3181,6 +3196,8 @@ class ControlCenter(tk.Tk):
                         self._render_lab_results()
                 elif "[ERROR]" in line or "Traceback" in line:
                     self.lab_status.configure(text=line[-200:])
+                elif line.strip() and "[INFO]" not in line:
+                    bp.last_line = line.strip()[-200:]
         except queue.Empty:
             pass
         if not bp.running and bp.lines.empty() and not bp.reported:
@@ -3188,8 +3205,9 @@ class ControlCenter(tk.Tk):
             self.btn_lab_run.configure(state="normal")
             self.btn_lab_stop.configure(state="disabled")
             if bp.exit_code not in (0, None):
-                self.lab_status.configure(text=f"El laboratorio terminó con error (código {bp.exit_code}). "
-                                               "Vea logs/lab.log.")
+                detail = (bp.last_error or bp.last_line
+                          or f"código {bp.exit_code}. Vea logs/lab.log.")
+                self.lab_status.configure(text=f"El laboratorio terminó con error: {detail}")
             else:
                 accepted = sum(1 for r in self.lab_results if r.get("accepted"))
                 Toast(self, "Laboratorio terminado",
@@ -3321,7 +3339,7 @@ class ControlCenter(tk.Tk):
                         if sub in chosen:
                             self.scout_cats.selection_set("end")
 
-        self.with_symbol_list(fill)
+        self.with_symbol_list(fill, force=True)
 
     def _scout_values(self) -> dict[str, Any]:
         """Lee el formulario del explorador; ValueError si algo es inválido."""
@@ -3409,12 +3427,16 @@ class ControlCenter(tk.Tk):
                     if info.get("total"):
                         self.scout_progress.configure(maximum=info["total"], value=info.get("done", 0))
                     self.scout_status.configure(text=info.get("message", ""))
+                    if info.get("stage") == "error":
+                        bp.last_error = info.get("message", "")
                     if info.get("stage") == "fin":
                         self._render_scout(force=True)
                 elif line.startswith("SCOUT_PROPOSAL "):
                     proposals.append(read_json_line(line[len("SCOUT_PROPOSAL "):]) or {})
                 elif "[ERROR]" in line or "Traceback" in line:
                     self.scout_status.configure(text=line[-200:])
+                elif line.strip() and "[INFO]" not in line:
+                    bp.last_line = line.strip()[-200:]
         except queue.Empty:
             pass
         if len(proposals) == 1:
@@ -3431,8 +3453,9 @@ class ControlCenter(tk.Tk):
             bp.reported = True
             self._render_scout(force=True)
             if bp.exit_code not in (0, None):
-                self.scout_status.configure(text=f"El explorador terminó con error (código {bp.exit_code}). "
-                                                 "Vea logs/scout.log.")
+                detail = (bp.last_error or bp.last_line
+                          or f"código {bp.exit_code}. Vea logs/scout.log.")
+                self.scout_status.configure(text=f"El explorador terminó con error: {detail}")
             elif not self._closing:
                 self.scout_status.configure(text="Explorador detenido." if bp.stop_requested_at
                                             else self.scout_status.cget("text"))
@@ -3541,7 +3564,7 @@ class ControlCenter(tk.Tk):
                 return
             self._render_stats(res["deals"], by_magic, days)
 
-        self.run_mt5(bool(g["require_demo"]), g.get("terminal_path") or None,
+        self.run_mt5(READ_ONLY_DEMO, g.get("terminal_path") or None,
                      lambda m: {"deals": m.get_bot_deals(set(by_magic), days=days, limit=None)}, done)
 
     def _render_stats(self, deals: list[dict[str, Any]], by_magic: dict[int, tuple[str, dict[str, Any]]],
@@ -3766,22 +3789,30 @@ class ControlCenter(tk.Tk):
 
     def test_connection(self) -> None:
         self._set_cfg_status("Conectando con MetaTrader 5…", C_BLUE)
+        demo_only = bool(self.gvars["require_demo"].get())
 
         def task(mt5c: Any) -> dict[str, Any]:
             acc = mt5c.mt5.account_info()
+            demo = acc.trade_mode == getattr(mt5c.mt5, "ACCOUNT_TRADE_MODE_DEMO", 0)
             return {"login": acc.login, "server": acc.server, "balance": acc.balance,
-                    "equity": acc.equity, "currency": acc.currency}
+                    "equity": acc.equity, "currency": acc.currency, "demo": demo}
 
         def done(res: dict[str, Any]) -> None:
             if not res.get("ok"):
                 self._set_cfg_status(res.get("error", "Error"), C_RED)
                 return
             self.last_account = {"balance": res["balance"], "equity": res["equity"]}
-            self._set_cfg_status(f"Conexión OK · {res['login']} ({res['server']}) · balance {res['balance']:.2f} "
-                                 f"{res['currency']} · equity {res['equity']:.2f}", C_GREEN)
+            text = (f"Conexión OK · {res['login']} ({res['server']}) · cuenta {'DEMO' if res['demo'] else 'REAL'} "
+                    f"· balance {res['balance']:.2f} {res['currency']} · equity {res['equity']:.2f}")
+            if res["demo"]:
+                self._set_cfg_status(text, C_GREEN)
+            elif demo_only:
+                self._set_cfg_status(text + " · Con 'Solo cuenta DEMO' marcado los bots NO arrancarán "
+                                            "(Laboratorio y Explorador sí funcionan).", C_ORANGE)
+            else:
+                self._set_cfg_status(text + " · ¡Los bots en modo REAL operarán con dinero real!", C_ORANGE)
 
-        self.run_mt5(bool(self.gvars["require_demo"].get()),
-                     str(self.gvars["terminal_path"].get()).strip() or None, task, done)
+        self.run_mt5(READ_ONLY_DEMO, str(self.gvars["terminal_path"].get()).strip() or None, task, done)
 
     def test_telegram(self) -> None:
         if self.gdirty and not self.save_global(quiet=True):

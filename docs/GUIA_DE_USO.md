@@ -467,6 +467,7 @@ prudentes.
 | **"Sin calendario" en el Diagnóstico** | El PC no descarga el calendario de noticias (antivirus/firewall/internet). Sin calendario no se pausa nada |
 | **¿Uso "Reiniciar (re-evoluciona)"?** | Solo tras cambiar algo (timeframe, estrategia, historial) o si han pasado días. Pulsarlo repetidamente es buscar hasta que "salga" por suerte |
 | **Muchos símbolos sin parámetros tras actualizar** | Si cambió la forma de buscar, al arrancar el bot conserva los últimos parámetros aceptados mientras sigan funcionando |
+| **Cambié a una cuenta REAL u otro bróker** | Laboratorio, Explorador, gráfico, estadísticas y diagnóstico funcionan con cualquier cuenta (solo leen datos). Los bots **no arrancan** en una cuenta REAL mientras esté marcado *Solo cuenta DEMO*. Con otro bróker pulse *Cargar* en el Explorador para leer sus categorías, y revise nombres de símbolos y spreads (*Editar… → Ajustar con MT5*). *Probar conexión* indica si la cuenta es DEMO o REAL |
 | **Quiero volver a una configuración anterior** | Configuración general → *Restaurar…* (detenga antes los bots) |
 
 ---

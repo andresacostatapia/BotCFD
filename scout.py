@@ -179,10 +179,14 @@ def scan_once(config: dict[str, Any], base_dir: Path = BASE_DIR,
 
     _emit("SCOUT_PROGRESS", {"stage": "datos", "message": "Conectando y eligiendo símbolos…"})
     try:
-        if not mt5c.connect_mt5_with_retry(max_retries=3, wait_seconds=2,
-                                           require_demo=bool(config["require_demo"]),
-                                           terminal_path=config.get("terminal_path") or None):
-            raise RuntimeError("no se pudo conectar con MetaTrader 5")
+        # Solo lee datos (nunca envía órdenes): funciona también con una cuenta REAL.
+        try:
+            ok = mt5c.connect_mt5_with_retry(max_retries=3, wait_seconds=2, require_demo=False,
+                                             terminal_path=config.get("terminal_path") or None)
+        except SystemExit as exc:
+            raise RuntimeError(str(exc)) from None
+        if not ok:
+            raise RuntimeError("no se pudo conectar con MetaTrader 5. ¿Está abierto y con sesión iniciada?")
         symbols = mt5c.list_symbols()
 
         def cost_ratio(name: str) -> float | None:

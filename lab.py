@@ -253,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
                            "message": "Descargando datos de MetaTrader 5…"})
     try:
         if not mt5c.connect_mt5_with_retry(max_retries=3, wait_seconds=2,
-                                           require_demo=bool(config["require_demo"]),
+                                           require_demo=False,  # solo lee datos: vale una cuenta REAL
                                            terminal_path=config.get("terminal_path") or None):
             _emit("LAB_PROGRESS", {"stage": "error", "message": "No se pudo conectar con MetaTrader 5"})
             return 3

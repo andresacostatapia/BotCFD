@@ -463,7 +463,7 @@ Todas las claves y sus valores por defecto: `risk_config.example.json`.
 | `max_daily_loss_percent` / `daily_loss_scope` | 3.0 / bots | Límite diario y qué mide |
 | `max_open_positions_total` | 3 | Posiciones abiertas a la vez entre todos los símbolos |
 | `min_lot` / `max_lot` | 0.01 / 1.0 | Límites de lote |
-| `require_demo` | true | Solo cuenta DEMO |
+| `require_demo` | true | Solo cuenta DEMO: los bots no arrancan en una cuenta REAL (Laboratorio, Explorador y demás herramientas de solo lectura funcionan igual) |
 | **Horario y salidas** | | |
 | `trading_hours`, `exit_management`, `max_bars_in_trade` | "", ninguna, 0 | Ver tabla de opciones |
 | `regime_filter`, `evolve_sl_tp` | true, true | Filtro ADX y evolución de salidas |

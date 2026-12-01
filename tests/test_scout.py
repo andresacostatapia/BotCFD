@@ -105,3 +105,27 @@ def test_frequency_rule_marks_slow_combinations() -> None:
     assert scout.apply_frequency_rule(results, 2.0) == 2
     assert [r["accepted"] for r in results] == [True, False, False, False]
     assert "opera poco" in results[1]["reason"] and results[3]["reason"] == "PF bajo"
+
+
+def test_scan_once_works_on_real_account(monkeypatch, tmp_path, synthetic_ohlc: pd.DataFrame) -> None:
+    """El explorador solo lee datos: con 'Solo cuenta DEMO' marcado también explora una cuenta REAL."""
+    fake = FakeMT5(synthetic_ohlc.assign(spread_price=0.00001), trade_mode=2)  # REAL
+    monkeypatch.setattr(mt5_connector, "mt5", fake)
+    monkeypatch.setattr(mt5_connector, "_connected", False)
+    (tmp_path / "logs").mkdir()
+    cfg = {**bot_common.DEFAULT_CONFIG, "require_demo": True, "scout_categories": ["Forex"],
+           "scout_timeframes": ["H1"], "scout_strategies": ["ruptura"], "scout_max_symbols": 1,
+           "scout_confirmations": 1, "history_bars": 1500, "population": 6, "generations": 2,
+           "validation_windows": 2, "min_trades": 5, "lab_workers": 1}
+    summary = scout.scan_once(cfg, tmp_path, stop=lambda: False)
+    assert summary["symbols"] == 1 and summary["combinations"] == 1
+    assert fake.orders == []  # nunca envía órdenes
+
+
+def test_main_once_reports_connection_error(monkeypatch, capsys) -> None:
+    cfg = {**bot_common.DEFAULT_CONFIG, "scout_categories": ["Forex"]}
+    monkeypatch.setattr(scout, "load_global_config", lambda base: cfg)
+    monkeypatch.setattr(mt5_connector, "connect_mt5_with_retry", lambda **kw: False)
+    assert scout.main(["--once"]) == 1
+    out = capsys.readouterr().out
+    assert '"stage": "error"' in out and "no se pudo conectar" in out
