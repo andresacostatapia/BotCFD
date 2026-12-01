@@ -9,6 +9,10 @@ símbolos a la vez, gestión de riesgo y un **Centro de control** gráfico.
 > entenderlo por completo. Operar CFD con apalancamiento puede causar pérdidas
 > superiores al capital invertido.
 
+📘 **Guía de uso paso a paso, con capturas y ejemplos (sobre todo del Laboratorio):**
+[docs/GUIA_DE_USO.md](docs/GUIA_DE_USO.md) — también en un solo archivo para abrir
+con el navegador: `docs/guia_de_uso.html`.
+
 ---
 
 ## Inicio rápido

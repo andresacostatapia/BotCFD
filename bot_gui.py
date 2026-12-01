@@ -1169,7 +1169,17 @@ class ChartWindow(tk.Toplevel):
                 ei, xi = t.get("entry_idx"), t.get("exit_idx")
                 result_color = C_GREEN if t["pnl"] > 0 else C_RED
                 if ei is not None and xi is not None and (a <= ei < b or a <= xi < b):
-                    c.create_line(X(ei), Y(t["entry"]), X(xi), Y(t["exit"]), fill=result_color,
+                    # recortar la línea al área visible (la entrada o la salida pueden quedar fuera)
+                    px0, py0, px1, py1 = X(ei), Y(t["entry"]), X(xi), Y(t["exit"])
+                    if px1 != px0:
+                        for edge in (x0, x1):
+                            if (px0 - edge) * (px1 - edge) < 0:
+                                yy = py0 + (py1 - py0) * (edge - px0) / (px1 - px0)
+                                if px0 < edge if edge == x0 else px0 > edge:
+                                    px0, py0 = edge, yy
+                                else:
+                                    px1, py1 = edge, yy
+                    c.create_line(px0, py0, px1, py1, fill=result_color,
                                   dash=(4, 3) if kind == "bt" else (), width=1 if kind == "bt" else 2)
                 if ei is not None and a <= ei < b:
                     up = t["side"] == 1
