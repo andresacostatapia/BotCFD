@@ -147,3 +147,33 @@ def test_skip_counts_groups_reasons() -> None:
     counts = scout.skip_counts(["A: spread demasiado alto (40% del ATR)", "B: spread demasiado alto (20% del ATR)",
                                 "C: sin datos", "D H1: datos insuficientes (100 velas)", "E: no existe en el bróker"])
     assert counts == {"spread alto": 2, "sin datos suficientes": 2, "no disponible": 1}
+
+
+def test_main_once_clears_stale_stop_flag(monkeypatch, tmp_path) -> None:
+    """Una parada pedida antes (archivo stop_scout.flag olvidado) no debe cortar 'Explorar ahora'."""
+    flag = tmp_path / "stop_scout.flag"
+    flag.write_text("antiguo", encoding="utf-8")
+    monkeypatch.setattr(scout, "STOP_FLAG", flag)
+    monkeypatch.setattr(scout, "load_global_config",
+                        lambda base: {**bot_common.DEFAULT_CONFIG, "scout_categories": ["Forex"]})
+    seen = {}
+
+    def fake_scan(config, base_dir=None, stop=None):
+        seen["flag_at_start"] = flag.exists()
+        return {}
+
+    monkeypatch.setattr(scout, "scan_once", fake_scan)
+    assert scout.main(["--once"]) == 0
+    assert seen == {"flag_at_start": False} and not flag.exists()
+
+
+def test_scan_once_reports_stop(monkeypatch, tmp_path, synthetic_ohlc: pd.DataFrame, capsys) -> None:
+    fake = FakeMT5(synthetic_ohlc.assign(spread_price=0.00001))
+    monkeypatch.setattr(mt5_connector, "mt5", fake)
+    monkeypatch.setattr(mt5_connector, "_connected", False)
+    (tmp_path / "logs").mkdir()
+    cfg = {**bot_common.DEFAULT_CONFIG, "scout_categories": ["Forex"], "scout_timeframes": ["H1"],
+           "scout_strategies": ["ruptura"], "scout_max_symbols": 2, "history_bars": 1500, "lab_workers": 1}
+    summary = scout.scan_once(cfg, tmp_path, stop=lambda: True)
+    assert summary["stopped"] and summary["combinations"] == 0
+    assert "Exploración detenida" in capsys.readouterr().out

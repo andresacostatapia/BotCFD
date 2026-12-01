@@ -3384,6 +3384,7 @@ class ControlCenter(tk.Tk):
     def _start_scout(self, args: list[str]) -> bool:
         if self.scout_proc and self.scout_proc.running:
             return True
+        SCOUT_STOP_FLAG.unlink(missing_ok=True)  # una parada antigua cortaría la nueva exploración
         cmd = [python_for_children(), "-u", str(BASE_DIR / "scout.py")] + args
         bp = BotProcess("explorador", BASE_DIR / "scout.py", cmd=cmd, stop_flag_path=SCOUT_STOP_FLAG)
         try:
@@ -3499,7 +3500,8 @@ class ControlCenter(tk.Tk):
         summ = state.get("last_summary") or {}
         parts = []
         if summ:
-            parts.append(f"Última exploración {str(summ.get('time', '')).replace('T', ' ')[:16]}: "
+            title = "Exploración DETENIDA" if summ.get("stopped") else "Última exploración"
+            parts.append(f"{title} {str(summ.get('time', '')).replace('T', ' ')[:16]}: "
                          f"{summ.get('symbols')} símbolos, {summ.get('combinations')} combinaciones, "
                          f"{summ.get('accepted')} aceptadas, {summ.get('new_proposals')} propuestas nuevas "
                          f"({summ.get('seconds')} s).")

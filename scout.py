@@ -187,8 +187,10 @@ def _emit(kind: str, payload: dict[str, Any]) -> None:
 
 
 def scan_once(config: dict[str, Any], base_dir: Path = BASE_DIR,
-              stop: Callable[[], bool] = STOP_FLAG.exists) -> dict[str, Any]:
+              stop: Callable[[], bool] | None = None) -> dict[str, Any]:
     """Una exploración completa. Devuelve un resumen (también lo guarda en el estado)."""
+    if stop is None:
+        stop = STOP_FLAG.exists
     state_path = base_dir / "logs" / STATE_PATH.name
     import lab
     import mt5_connector as mt5c
@@ -254,6 +256,7 @@ def scan_once(config: dict[str, Any], base_dir: Path = BASE_DIR,
     _emit("SCOUT_PROGRESS", {"stage": "evaluando", "done": 0, "total": total,
                              "message": f"Evaluando {total} combinaciones…"})
     results = lab.run_lab(jobs, data, strict, spreads, workers, on_result, stop, meta)
+    stopped = bool(stop()) and len(results) < total
     apply_frequency_rule(results, float(config.get("scout_min_trades_week") or 0.0))
 
     now = now_iso()
@@ -262,7 +265,7 @@ def scan_once(config: dict[str, Any], base_dir: Path = BASE_DIR,
     accepted = sum(1 for r in results if r.get("accepted"))
     summary = {"time": now, "symbols": len(universe), "combinations": len(results), "accepted": accepted,
                "new_proposals": len(new), "skipped": skipped[:50] + problems[:50],
-               "skipped_counts": skip_counts(skipped + problems),
+               "skipped_counts": skip_counts(skipped + problems), "stopped": stopped,
                "seconds": round(time.monotonic() - started, 1)}
     state["last_summary"] = summary
     state["history"] = ([summary] + list(state.get("history") or []))[:50]
@@ -273,8 +276,15 @@ def scan_once(config: dict[str, Any], base_dir: Path = BASE_DIR,
                                  "pf_oos": c["last"].get("pf_oos"), "trades_oos": c["last"].get("trades_oos")})
     logger.info("Exploración: %d símbolos, %d combinaciones, %d aceptadas, %d propuestas nuevas (%.0f s).",
                 len(universe), len(results), accepted, len(new), summary["seconds"])
-    _emit("SCOUT_PROGRESS", {"stage": "fin", "done": total, "total": total,
-                             "message": f"Exploración terminada: {accepted} aceptadas, {len(new)} propuestas nuevas"})
+    if stopped:
+        message = (f"Exploración detenida: {len(results)} de {total} combinaciones evaluadas, "
+                   f"{accepted} aceptadas, {len(new)} propuestas nuevas")
+    elif total == 0:
+        message = ("Exploración terminada sin combinaciones que evaluar: ningún símbolo tenía datos suficientes "
+                   "o todas las combinaciones ya existen o están descartadas")
+    else:
+        message = f"Exploración terminada: {accepted} aceptadas, {len(new)} propuestas nuevas"
+    _emit("SCOUT_PROGRESS", {"stage": "fin", "done": len(results), "total": total, "message": message})
     return summary
 
 
@@ -326,12 +336,15 @@ def main(argv: list[str] | None = None) -> int:
     if not config.get("scout_categories"):
         _emit("SCOUT_PROGRESS", {"stage": "error", "message": "Elija al menos una categoría en el Explorador."})
         return 2
+    STOP_FLAG.unlink(missing_ok=True)  # una parada pedida antes no debe cortar esta exploración
     try:
         scan_once(config)
     except Exception as exc:  # noqa: BLE001
         logger.exception("Error en la exploración")
         _emit("SCOUT_PROGRESS", {"stage": "error", "message": f"Error: {exc}"})
         return 1
+    finally:
+        STOP_FLAG.unlink(missing_ok=True)
     return 0
 
 
